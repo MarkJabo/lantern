@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Return to Lantern
+Comment=Go back to the TV game launcher
+Exec=/usr/local/bin/lantern
+Icon=applications-games
+Categories=Game;
+Terminal=false

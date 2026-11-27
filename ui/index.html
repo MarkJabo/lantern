@@ -1,0 +1,861 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lantern</title>
+<style>
+/* Everything is sized in rem, and rem scales with the screen width:
+   16px at 1080p, 32px at 4K. One layout, crisp on both. */
+html { font-size: calc(100vw / 120); }
+:root {
+  --ink: #0c0a0f;
+  --ink-2: #15121a;
+  --ink-3: #1e1a25;
+  --line: rgba(255, 240, 220, .08);
+  --text: #f3ede4;
+  --dim: #9c94a3;
+  --faint: #5f5867;
+  --amber: #f5b75c;
+  --amber-hot: #ffd18a;
+  --ember: #e26d3d;
+  --ok: #8fd694;
+  --bad: #ef7a6a;
+  --radius: .9rem;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; background: var(--ink); color: var(--text);
+  font-family: "Inter", "Inter Variable", system-ui, "DejaVu Sans", sans-serif;
+  -webkit-font-smoothing: antialiased; cursor: none; user-select: none; }
+body::before { /* the lantern glow */
+  content: ""; position: fixed; inset: -20vh -10vw auto auto; width: 70vw; height: 80vh;
+  background: radial-gradient(closest-side, rgba(245, 183, 92, .13), rgba(226, 109, 61, .05) 55%, transparent 75%);
+  pointer-events: none; z-index: 0; transition: transform 1.2s var(--ease); }
+body.on-play::before { transform: translate(-8vw, 4vh); }
+body::after { /* film grain, very faint */
+  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 100; opacity: .035;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
+
+/* ------------------------------------------------ top bar */
+header { position: relative; z-index: 2; display: flex; align-items: center; gap: 2.5rem;
+  padding: 2.2rem 4rem 0; }
+.mark { display: flex; align-items: center; gap: .7rem; font-weight: 300; font-size: 1.6rem; letter-spacing: .02em; }
+.mark i { width: .8rem; height: 1.1rem; border-radius: 50% 50% 45% 45%; background: var(--amber);
+  box-shadow: 0 0 1.2rem var(--amber), 0 0 3rem rgba(245,183,92,.5); animation: flicker 5s infinite; }
+@keyframes flicker { 0%,100% { opacity: 1 } 47% { opacity: 1 } 48% { opacity: .75 } 50% { opacity: 1 } 73% { opacity: .9 } }
+nav { display: flex; gap: .4rem; }
+.tab { font: inherit; color: var(--dim); background: none; border: 0; font-size: 1.15rem; font-weight: 500;
+  padding: .65rem 1.2rem; border-radius: 99rem; outline: none; transition: color .2s, background .2s; }
+.tab.active { color: var(--text); }
+.tab.active::after { content: ""; display: block; height: 2px; margin-top: .3rem; border-radius: 2px;
+  background: var(--amber); box-shadow: 0 0 .6rem var(--amber); }
+.tab:focus { background: var(--text); color: var(--ink); }
+.tab:focus::after { opacity: 0; }
+.status { margin-left: auto; display: flex; align-items: center; gap: 1.4rem; color: var(--dim); font-size: 1rem; }
+.pill { display: flex; align-items: center; gap: .5rem; }
+.dot { width: .55rem; height: .55rem; border-radius: 50%; background: var(--faint); }
+.dot.ok { background: var(--ok); box-shadow: 0 0 .5rem var(--ok); }
+.dot.bad { background: var(--bad); }
+#clock { color: var(--text); font-variant-numeric: tabular-nums; font-size: 1.2rem; font-weight: 300; }
+.power { font: inherit; background: none; border: 1px solid var(--line); color: var(--dim);
+  width: 2.8rem; height: 2.8rem; border-radius: 50%; display: grid; place-items: center; outline: none; }
+.power svg { width: 1.2rem; height: 1.2rem; }
+.power:focus { background: var(--text); color: var(--ink); border-color: transparent; }
+
+/* ------------------------------------------------ pages */
+main { position: relative; z-index: 1; height: calc(100vh - 5rem); }
+.page { position: absolute; inset: 0; padding: 2.5rem 4rem 3rem; display: none; overflow: hidden; }
+.page.active { display: block; animation: rise .45s var(--ease); }
+@keyframes rise { from { opacity: 0; transform: translateY(1rem) } to { opacity: 1; transform: none } }
+h1 { font-weight: 250; font-size: 3.4rem; letter-spacing: -.02em; line-height: 1.05; }
+h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: uppercase; color: var(--dim); margin-bottom: 1.1rem; }
+.lede { color: var(--dim); font-size: 1.15rem; margin-top: .8rem; max-width: 48rem; line-height: 1.5; }
+
+/* focus language: everything focusable lifts and gets a warm edge */
+.f { outline: none; transition: transform .22s var(--ease), box-shadow .22s var(--ease), background .2s, border-color .2s; }
+
+/* ------------------------------------------------ play */
+.hero { height: 14rem; display: flex; flex-direction: column; justify-content: flex-end; padding-bottom: 1.8rem; }
+.hero .kicker { color: var(--amber); font-size: 1rem; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; margin-bottom: .8rem; display: flex; gap: .8rem; align-items: center; }
+.hero h1 { font-size: 4.6rem; max-width: 80rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hero .meta { color: var(--dim); margin-top: .9rem; font-size: 1.1rem; }
+.hostbar { display: flex; gap: .7rem; margin-bottom: 1.6rem; }
+.chip { font: inherit; font-size: 1rem; color: var(--dim); background: var(--ink-2); border: 1px solid var(--line);
+  padding: .55rem 1.1rem; border-radius: 99rem; display: flex; gap: .55rem; align-items: center; }
+.chip.sel { color: var(--text); border-color: rgba(245,183,92,.5); }
+.chip:focus { background: var(--text); color: var(--ink); border-color: transparent; }
+.shelf { display: flex; gap: 1.6rem; overflow: visible; padding: 2.2rem 0 2.5rem; transition: transform .35s var(--ease); }
+.shelf-wrap { overflow: hidden; margin: 0 -4rem; padding: 0 4rem; }
+.tile { flex: 0 0 auto; width: 15rem; aspect-ratio: 3 / 4; border-radius: var(--radius); position: relative; overflow: hidden;
+  border: 0; font: inherit; color: var(--text); text-align: left; background: var(--ink-3); }
+.tile .art { position: absolute; inset: 0; }
+.tile .glyph { position: absolute; left: 1.2rem; top: 1rem; font-size: 5.5rem; font-weight: 200; line-height: 1; letter-spacing: -.04em; opacity: .9; mix-blend-mode: overlay; }
+.tile .name { position: absolute; left: 1.2rem; right: 1.2rem; bottom: 1.1rem; font-size: 1.15rem; font-weight: 600; line-height: 1.25; text-shadow: 0 .1rem .8rem rgba(0,0,0,.5); }
+.tile:focus { transform: translateY(-.8rem) scale(1.06); box-shadow: 0 0 0 .22rem var(--amber), 0 1.5rem 3rem rgba(0,0,0,.55), 0 0 4rem rgba(245,183,92,.25); }
+.tile.special { background: transparent; border: 2px dashed var(--line); display: grid; place-items: center; color: var(--dim); text-align: center; }
+.tile.special:focus { border-color: var(--amber); color: var(--text); }
+.empty { margin-top: 3rem; max-width: 50rem; }
+.empty .btns { margin-top: 2rem; }
+.hint-row { position: absolute; bottom: 2rem; left: 4rem; right: 4rem; display: flex; gap: 2.4rem; color: var(--faint); font-size: .95rem; }
+.kbd { display: inline-grid; place-items: center; min-width: 1.6rem; height: 1.6rem; padding: 0 .4rem; border-radius: .4rem; border: 1px solid var(--faint); color: var(--dim); font-size: .8rem; font-weight: 700; margin-right: .5rem; }
+
+/* ------------------------------------------------ cards / lists */
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 3rem; margin-top: 2.5rem; height: calc(100% - 9rem); }
+.col { overflow: hidden; }
+.list { display: flex; flex-direction: column; gap: .7rem; }
+.row { font: inherit; color: var(--text); text-align: left; display: flex; align-items: center; gap: 1.1rem;
+  background: var(--ink-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.1rem 1.4rem; width: 100%; }
+.row:focus { background: var(--ink-3); border-color: rgba(245,183,92,.55); transform: translateX(.4rem); box-shadow: -.3rem 0 0 var(--amber); }
+.row .grow { flex: 1; min-width: 0; }
+.row .t { font-size: 1.2rem; font-weight: 500; }
+.row .s { color: var(--dim); font-size: .95rem; margin-top: .25rem; }
+.row .v { color: var(--amber-hot); font-size: 1.1rem; font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: .7rem; }
+.row .v .arr { color: var(--faint); opacity: 0; transition: opacity .2s; }
+.row:focus .v .arr { opacity: 1; }
+.ico { width: 2.6rem; height: 2.6rem; border-radius: .7rem; background: var(--ink-3); display: grid; place-items: center; color: var(--dim); flex: 0 0 auto; }
+.ico svg { width: 1.4rem; height: 1.4rem; }
+.row:focus .ico { color: var(--amber); }
+.tag { font-size: .8rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; padding: .25rem .6rem; border-radius: .4rem; background: var(--ink-3); color: var(--dim); }
+.tag.ok { color: var(--ok); background: rgba(143,214,148,.1); }
+.tag.amber { color: var(--amber); background: rgba(245,183,92,.1); }
+.toggle { width: 3rem; height: 1.7rem; border-radius: 99rem; background: var(--ink-3); border: 1px solid var(--line); position: relative; transition: background .2s; }
+.toggle::after { content: ""; position: absolute; top: .2rem; left: .2rem; width: 1.2rem; height: 1.2rem; border-radius: 50%; background: var(--dim); transition: transform .25s var(--ease), background .2s; }
+.toggle.on { background: rgba(245,183,92,.25); border-color: rgba(245,183,92,.5); }
+.toggle.on::after { transform: translateX(1.3rem); background: var(--amber); }
+.btn { font: inherit; font-size: 1.1rem; font-weight: 600; color: var(--text); background: var(--ink-3); border: 1px solid var(--line);
+  padding: .9rem 1.6rem; border-radius: 99rem; display: inline-flex; align-items: center; gap: .6rem; margin-right: .7rem; }
+.btn.primary { background: var(--amber); color: var(--ink); border-color: transparent; }
+.btn:focus { background: var(--text); color: var(--ink); transform: scale(1.05); box-shadow: 0 0 2rem rgba(245,183,92,.3); }
+.note { color: var(--dim); font-size: 1.05rem; line-height: 1.6; }
+.note b { color: var(--text); font-weight: 600; }
+.panel { background: var(--ink-2); border: 1px solid var(--line); border-radius: calc(var(--radius) * 1.4); padding: 2rem; }
+.steps { counter-reset: s; display: flex; flex-direction: column; gap: 1.1rem; margin-top: 1rem; }
+.steps li { list-style: none; display: flex; gap: 1rem; color: var(--dim); font-size: 1.05rem; line-height: 1.5; }
+.steps li::before { counter-increment: s; content: counter(s); flex: 0 0 1.8rem; height: 1.8rem; border-radius: 50%; border: 1px solid var(--faint); display: grid; place-items: center; font-size: .85rem; color: var(--text); }
+.steps b { color: var(--text); font-weight: 600; }
+.scroll { overflow: hidden; height: 100%; }
+.scroll-inner { transition: transform .3s var(--ease); }
+
+/* settings */
+.settings { display: grid; grid-template-columns: 1.4fr 1fr; gap: 3.5rem; margin-top: 2rem; height: calc(100% - 7rem); }
+.group-label { margin: 1.6rem 0 .8rem; }
+.group-label:first-child { margin-top: 0; }
+.explain { position: sticky; top: 0; }
+.explain .big { font-size: 2.2rem; font-weight: 300; line-height: 1.15; margin-bottom: 1rem; }
+.meter { height: .4rem; background: var(--ink-3); border-radius: 99rem; margin-top: .6rem; overflow: hidden; width: 12rem; }
+.meter i { display: block; height: 100%; background: linear-gradient(90deg, var(--ember), var(--amber)); border-radius: inherit; }
+
+/* ------------------------------------------------ modal + keyboard */
+.scrim { position: fixed; inset: 0; z-index: 50; background: rgba(8,6,10,.72); backdrop-filter: blur(1.2rem);
+  display: none; place-items: center; animation: fade .25s; }
+.scrim.open { display: grid; }
+@keyframes fade { from { opacity: 0 } }
+.modal { width: 56rem; max-width: 90vw; background: var(--ink-2); border: 1px solid var(--line); border-radius: 1.4rem; padding: 2.6rem; box-shadow: 0 3rem 6rem rgba(0,0,0,.6); animation: rise .35s var(--ease); }
+.modal h1 { font-size: 2.6rem; margin-bottom: .6rem; }
+.modal .actions { margin-top: 2rem; }
+.pin { display: flex; gap: 1rem; margin: 2rem 0; }
+.pin span { width: 6rem; height: 7.5rem; border-radius: 1rem; background: var(--ink); border: 1px solid rgba(245,183,92,.35); display: grid; place-items: center; font-size: 4.4rem; font-weight: 200; color: var(--amber-hot); box-shadow: inset 0 0 2rem rgba(245,183,92,.08); }
+.spinner { width: 1.4rem; height: 1.4rem; border-radius: 50%; border: 2px solid var(--faint); border-top-color: var(--amber); animation: spin .9s linear infinite; display: inline-block; vertical-align: middle; }
+@keyframes spin { to { transform: rotate(360deg) } }
+.field { font-size: 2.2rem; font-weight: 300; padding: 1rem 1.4rem; border-radius: 1rem; background: var(--ink); border: 1px solid var(--line); min-height: 4.4rem; margin: 1.4rem 0; font-variant-numeric: tabular-nums; }
+.field::after { content: ""; display: inline-block; width: 2px; height: 2.2rem; background: var(--amber); vertical-align: middle; margin-left: .2rem; animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0 } }
+.keys { display: grid; grid-template-columns: repeat(10, 1fr); gap: .5rem; }
+.key { font: inherit; font-size: 1.3rem; height: 3.6rem; border-radius: .7rem; border: 1px solid var(--line); background: var(--ink-3); color: var(--text); }
+.key.wide { grid-column: span 2; font-size: 1rem; font-weight: 600; }
+.key.go { background: var(--amber); color: var(--ink); }
+.key:focus { background: var(--text); color: var(--ink); transform: scale(1.08); }
+.qr { width: 15rem; height: 15rem; background: #fff; border-radius: 1rem; padding: .8rem; flex: 0 0 auto; }
+.qr svg { width: 100%; height: 100%; display: block; }
+.launching { position: fixed; inset: 0; z-index: 60; background: var(--ink); display: none; place-items: center; text-align: center; }
+.launching.open { display: grid; animation: fade .4s; }
+.launching h1 { font-size: 4rem; margin: 1.2rem 0 .6rem; }
+.flame { width: 2.2rem; height: 3rem; margin: 0 auto; border-radius: 50% 50% 45% 45%; background: var(--amber); box-shadow: 0 0 2rem var(--amber), 0 0 6rem rgba(245,183,92,.6); animation: flicker 1.4s infinite; }
+
+.toast { position: fixed; z-index: 70; left: 50%; bottom: 3rem; transform: translate(-50%, 2rem); opacity: 0;
+  background: var(--text); color: var(--ink); padding: 1rem 1.6rem; border-radius: 99rem; font-size: 1.1rem; font-weight: 600; transition: all .35s var(--ease); }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+.toast.bad { background: var(--bad); }
+</style>
+</head>
+<body class="on-play">
+
+<header>
+  <div class="mark"><i></i>lantern</div>
+  <nav id="tabs">
+    <button class="tab f active" data-page="play">Play</button>
+    <button class="tab f" data-page="hosts">Hosts</button>
+    <button class="tab f" data-page="controllers">Controllers</button>
+    <button class="tab f" data-page="network">Network</button>
+    <button class="tab f" data-page="settings">Settings</button>
+  </nav>
+  <div class="status">
+    <span class="pill" id="st-net"><span class="dot"></span><span>Network</span></span>
+    <span class="pill" id="st-pads"><span class="dot"></span><span>No controllers</span></span>
+    <span id="clock">--:--</span>
+    <button class="power f" id="power-btn" aria-label="Power">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></svg>
+    </button>
+  </div>
+</header>
+
+<main>
+  <!-- PLAY -->
+  <section class="page active" id="page-play">
+    <div id="play-body"></div>
+    <div class="hint-row">
+      <span><span class="kbd">A</span>Play</span>
+      <span><span class="kbd">LB</span><span class="kbd">RB</span>Switch tabs</span>
+      <span><span class="kbd">Start</span><span class="kbd">Select</span><span class="kbd">L1</span><span class="kbd">R1</span>hold mid-game to leave the stream</span>
+    </div>
+  </section>
+
+  <!-- HOSTS -->
+  <section class="page" id="page-hosts">
+    <h1>Hosts</h1>
+    <p class="lede">The computers you stream from. Each one needs Sunshine installed and running.</p>
+    <div class="cols">
+      <div class="col"><h2>Your hosts</h2><div class="list" id="host-list"></div></div>
+      <div class="col"><h2>Found nearby &amp; on Tailscale</h2><div class="list" id="discover-list"></div></div>
+    </div>
+  </section>
+
+  <!-- CONTROLLERS -->
+  <section class="page" id="page-controllers">
+    <h1>Controllers</h1>
+    <p class="lede">Pair a controller once and it reconnects on its own whenever you turn it on.</p>
+    <div class="cols">
+      <div class="col">
+        <h2>Devices</h2>
+        <div class="list" id="bt-list"></div>
+      </div>
+      <div class="col">
+        <h2>Putting a controller in pairing mode</h2>
+        <div class="panel">
+          <ul class="steps">
+            <li><span><b>PlayStation 5 (DualSense):</b> hold <b>PS</b> and <b>Create</b> together until the light bar blinks fast.</span></li>
+            <li><span><b>Xbox:</b> turn it on, then hold the small <b>pair</b> button on top until the logo blinks fast.</span></li>
+            <li><span><b>Switch Pro / 8BitDo:</b> hold the <b>sync</b> button until the lights sweep.</span></li>
+            <li><span>Then press <b>Scan</b>, and choose the controller when it shows up.</span></li>
+          </ul>
+          <p class="note" style="margin-top:1.6rem">No controller paired yet? Plug a DualSense or Xbox controller in with a USB cable, or use a keyboard. Both work right away.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- NETWORK -->
+  <section class="page" id="page-network">
+    <h1>Network</h1>
+    <p class="lede">Ethernet gives you the lowest latency. Tailscale lets you play from anywhere, even when your gaming PC is on another network.</p>
+    <div class="cols">
+      <div class="col">
+        <h2>This device</h2>
+        <div class="list" id="net-list"></div>
+      </div>
+      <div class="col">
+        <h2>Tailscale</h2>
+        <div id="ts-body"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section class="page" id="page-settings">
+    <h1>Stream settings</h1>
+    <div class="settings">
+      <div class="scroll"><div class="scroll-inner" id="settings-list"></div></div>
+      <div><div class="explain panel" id="settings-explain"></div></div>
+    </div>
+  </section>
+</main>
+
+<div class="scrim" id="scrim"><div class="modal" id="modal"></div></div>
+<div class="launching" id="launching"><div><div class="flame"></div><h1 id="launch-title"></h1><p class="lede" id="launch-sub" style="margin:0 auto"></p></div></div>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+// ============================================================ helpers
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function api(path, body) {
+  const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const res = await fetch(path, opt);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || data.message || `Request failed (${res.status})`);
+  return data;
+}
+
+let toastTimer;
+function toast(msg, bad = false) {
+  const t = $("#toast");
+  t.textContent = msg; t.className = "toast show" + (bad ? " bad" : "");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = "toast", 3200);
+}
+
+const ICON = {
+  pad: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 9h4M8 7v4M15 10h.01M18 8h.01"/><path d="M7.5 4h9A5.5 5.5 0 0 1 22 9.5v3.8a3.7 3.7 0 0 1-6.6 2.3L14 14h-4l-1.4 1.6A3.7 3.7 0 0 1 2 13.3V9.5A5.5 5.5 0 0 1 7.5 4z"/></svg>',
+  pc: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
+  bt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m7 7 10 10-5 4V3l5 4L7 17"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  net: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0M2 9a14 14 0 0 1 20 0"/><circle cx="12" cy="19.5" r=".8" fill="currentColor"/></svg>',
+  globe: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>',
+  scan: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6"/><path d="m20 20-4.3-4.3"/></svg>',
+  key: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></svg>',
+  moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>',
+  desk: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M3 8h18M9 21h6"/></svg>',
+  term: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m5 8 4 4-4 4M12 16h7"/></svg>',
+  restart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 12a8 8 0 1 0 2.4-5.7L4 8.5"/><path d="M4 3.5v5h5"/></svg>',
+  off: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></svg>',
+};
+
+// Deterministic warm-ish art for each game, so the grid has character
+// without needing box art.
+function hash(s) { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; }
+function tileArt(name) {
+  const h = hash(name);
+  const a = h % 360, b = (a + 30 + (h >> 8) % 70) % 360;
+  const x = 20 + (h >> 4) % 60, y = 10 + (h >> 12) % 50;
+  return `background:
+    radial-gradient(circle at ${x}% ${y}%, hsla(${a},75%,62%,.9), transparent 55%),
+    radial-gradient(circle at ${100 - x}% 90%, hsla(${b},70%,40%,.9), transparent 60%),
+    linear-gradient(160deg, hsl(${a},35%,18%), hsl(${b},40%,9%));`;
+}
+function glyph(name) {
+  const words = name.replace(/[^\p{L}\p{N} ]/gu, " ").trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return "•";
+  return (words.length === 1 ? words[0].slice(0, 2) : words[0][0] + words[1][0]).toUpperCase();
+}
+
+// ============================================================ state
+const S = {
+  page: "play", hosts: [], system: {}, settings: {}, schema: [],
+  activeHost: localStorage.getItem("lantern.host") || null,
+  apps: {}, appsErr: {}, bt: [], scanning: false, ts: null, discovered: [],
+  focusedApp: null,
+};
+
+async function refreshState() {
+  try {
+    const d = await api("/api/state");
+    Object.assign(S, { hosts: d.hosts, system: d.system, settings: d.settings, schema: d.schema });
+    if (!S.hosts.find(h => h.address === S.activeHost)) S.activeHost = (S.hosts.find(h => h.online) || S.hosts[0] || {}).address || null;
+    renderStatus();
+  } catch (e) { /* API restarting; try again on next tick */ }
+}
+
+// ============================================================ navigation
+// Spatial navigation: pick the nearest focusable element in the pressed
+// direction, scoped to the open modal or the current page + top bar.
+function scopeEls() {
+  const scrim = $("#scrim.open");
+  const root = scrim ? scrim : document;
+  return $$(".f", root).filter(el => {
+    if (!scrim && el.closest(".page") && !el.closest(".page.active")) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && !el.disabled;
+  });
+}
+
+function focusEl(el) {
+  if (!el) return;
+  el.focus({ preventScroll: true });
+  keepInView(el);
+}
+
+// Scroll containers move with transforms (smoother on the Pi than native scrolling).
+function keepInView(el) {
+  const shelf = el.closest(".shelf");
+  if (shelf) {
+    const wrap = shelf.parentElement, idx = [...shelf.children].indexOf(el);
+    const step = el.offsetWidth + parseFloat(getComputedStyle(shelf).gap);
+    const visible = Math.floor(wrap.clientWidth / step);
+    // Only start sliding once focus nears the right edge; never leave a half tile on the left.
+    const shift = Math.max(0, Math.min(idx - (visible - 2), shelf.children.length - visible));
+    shelf.style.transform = `translateX(${-shift * step}px)`;
+  }
+  const inner = el.closest(".scroll-inner");
+  if (inner) {
+    const box = inner.parentElement.clientHeight;
+    const top = el.offsetTop - inner.offsetTop;
+    const want = Math.max(0, Math.min(top - box * .35, inner.scrollHeight - box));
+    inner.style.transform = `translateY(${-want}px)`;
+  }
+  const col = el.closest(".col");
+  if (col && col.scrollHeight > col.clientHeight) {
+    col.scrollTo({ top: el.offsetTop - col.offsetTop - col.clientHeight * .3, behavior: "smooth" });
+  }
+}
+
+function move(dir) {
+  const cur = document.activeElement;
+  if (cur && cur.dataset.adjust && (dir === "left" || dir === "right")) {
+    adjustSetting(cur.dataset.adjust, dir === "right" ? 1 : -1); return;
+  }
+  const els = scopeEls();
+  if (!cur || !els.includes(cur)) { focusEl(defaultFocus()); return; }
+  // Predictable vertical jumps on the main screen: shelf -> host chips -> tabs -> back down.
+  if (!$("#scrim.open")) {
+    if (dir === "up" && cur.closest(".shelf")) { focusEl($(".chip.sel") || $(".tab.active")); return; }
+    if (dir === "up" && cur.classList.contains("chip")) { focusEl($(".tab.active")); return; }
+    if (dir === "down" && cur.classList.contains("chip")) {
+      const last = $$(".tile[data-app]").find(x => x.dataset.app === S.focusedApp);
+      focusEl(last || $(".tile.f")); return;
+    }
+    if (dir === "down" && (cur.classList.contains("tab") || cur.classList.contains("power"))) {
+      const page = $(".page.active");
+      focusEl($(".chip.sel", page) || $(".tile.f", page) || $(".f", page)); return;
+    }
+  }
+  const sameShelf = el => cur.closest(".shelf") && el.closest(".shelf") === cur.closest(".shelf");
+  const onScreen = el => { const r = el.getBoundingClientRect(); return r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight; };
+  const a = cur.getBoundingClientRect();
+  const ax = a.left + a.width / 2, ay = a.top + a.height / 2;
+  let best = null, bestScore = Infinity;
+  for (const el of els) {
+    if (el === cur) continue;
+    if (!onScreen(el) && !sameShelf(el) && !el.closest(".scroll-inner")) continue;
+    const b = el.getBoundingClientRect();
+    const bx = b.left + b.width / 2, by = b.top + b.height / 2;
+    const dx = bx - ax, dy = by - ay;
+    let main, cross;
+    if (dir === "left") { if (b.right > a.left + 2) continue; main = -dx; cross = Math.abs(dy); }
+    if (dir === "right") { if (b.left < a.right - 2) continue; main = dx; cross = Math.abs(dy); }
+    if (dir === "up") { if (b.bottom > a.top + 2) continue; main = -dy; cross = Math.abs(dx); }
+    if (dir === "down") { if (b.top < a.bottom - 2) continue; main = dy; cross = Math.abs(dx); }
+    const score = main + cross * 2.2;
+    if (score < bestScore) { bestScore = score; best = el; }
+  }
+  if (best) focusEl(best);
+}
+
+function defaultFocus() {
+  if ($("#scrim.open")) return $(".f", $("#modal"));
+  const page = $(".page.active");
+  return $(".tile.f", page) || $(".f", page) || $(".tab.active");
+}
+
+function activate() {
+  const el = document.activeElement;
+  if (el && el.classList.contains("f")) el.click();
+}
+
+function back() {
+  if ($("#scrim.open")) { closeModal(); return; }
+  const tab = $(".tab.active");
+  if (document.activeElement === tab) return;
+  focusEl(tab);
+}
+
+function cycleTab(delta) {
+  if ($("#scrim.open")) return;
+  const tabs = $$(".tab");
+  const i = tabs.findIndex(t => t.classList.contains("active"));
+  const next = tabs[(i + delta + tabs.length) % tabs.length];
+  showPage(next.dataset.page); focusEl(next);
+}
+
+// Keyboard
+addEventListener("keydown", e => {
+  if (modalKeyboardHandler && modalKeyboardHandler(e)) { e.preventDefault(); return; }
+  const map = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
+  if (map[e.key]) { e.preventDefault(); move(map[e.key]); }
+  else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(); }
+  else if (e.key === "Escape" || e.key === "Backspace") { e.preventDefault(); back(); }
+  else if (e.key === "PageUp" || e.key === "[") cycleTab(-1);
+  else if (e.key === "PageDown" || e.key === "]") cycleTab(1);
+});
+
+// Gamepad (standard mapping, which DualSense and Xbox both report in Chromium)
+const pad = { held: {}, next: {} };
+function pollPads(t) {
+  const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+  const want = { up: false, down: false, left: false, right: false, a: false, b: false, lb: false, rb: false, start: false };
+  for (const g of pads) {
+    const btn = i => g.buttons[i] && g.buttons[i].pressed;
+    const ax = g.axes[0] || 0, ay = g.axes[1] || 0;
+    want.up ||= btn(12) || ay < -0.55; want.down ||= btn(13) || ay > 0.55;
+    want.left ||= btn(14) || ax < -0.55; want.right ||= btn(15) || ax > 0.55;
+    want.a ||= btn(0); want.b ||= btn(1); want.lb ||= btn(4); want.rb ||= btn(5); want.start ||= btn(9);
+  }
+  for (const [k, down] of Object.entries(want)) {
+    if (!down) { pad.held[k] = false; continue; }
+    const repeatable = ["up", "down", "left", "right"].includes(k);
+    if (!pad.held[k]) { pad.held[k] = true; pad.next[k] = t + 380; fire(k); }
+    else if (repeatable && t >= pad.next[k]) { pad.next[k] = t + 110; fire(k); }
+  }
+  requestAnimationFrame(pollPads);
+}
+function fire(k) {
+  if ($("#launching.open")) return;
+  if (["up", "down", "left", "right"].includes(k)) move(k);
+  else if (k === "a") activate();
+  else if (k === "b") back();
+  else if (k === "lb") cycleTab(-1);
+  else if (k === "rb") cycleTab(1);
+  else if (k === "start") openPower();
+}
+requestAnimationFrame(pollPads);
+addEventListener("gamepadconnected", () => renderStatus());
+addEventListener("gamepaddisconnected", () => renderStatus());
+
+// ============================================================ pages
+function showPage(name) {
+  S.page = name;
+  $$(".tab").forEach(t => t.classList.toggle("active", t.dataset.page === name));
+  $$(".page").forEach(p => p.classList.toggle("active", p.id === "page-" + name));
+  document.body.classList.toggle("on-play", name === "play");
+  ({ play: renderPlay, hosts: renderHosts, controllers: renderBT, network: renderNetwork, settings: renderSettings })[name]();
+}
+// Console-style: moving onto a tab opens its page.
+$$(".tab").forEach(t => t.addEventListener("focus", () => { if (S.page !== t.dataset.page) showPage(t.dataset.page); }));
+$$(".tab").forEach(t => t.addEventListener("click", () => {
+  showPage(t.dataset.page);
+  setTimeout(() => focusEl($(".page.active .f") || t), 60);
+}));
+
+function renderStatus() {
+  const w = S.system.wired;
+  $("#st-net").innerHTML = `<span class="dot ${S.system.ip ? "ok" : "bad"}"></span><span>${S.system.ip ? (w ? "Ethernet" : "Wi-Fi") : "Offline"}</span>`;
+  const btPads = S.bt.filter(d => d.controller && d.connected).length;
+  const gp = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean).length : 0;
+  const n = Math.max(btPads, gp);
+  $("#st-pads").innerHTML = `<span class="dot ${n ? "ok" : ""}"></span><span>${n ? n + (n > 1 ? " controllers" : " controller") : "No controllers"}</span>`;
+}
+setInterval(() => { $("#clock").textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); }, 1000);
+
+// ---------- Play
+async function renderPlay() {
+  const body = $("#play-body");
+  if (!S.system.moonlight) {
+    body.innerHTML = `<div class="empty"><h1>Moonlight isn't installed</h1><p class="lede">Re-run the Lantern installer to fix this.</p></div>`;
+    return;
+  }
+  if (!S.hosts.length) {
+    body.innerHTML = `<div class="empty">
+      <div class="hero" style="height:auto;padding:0"><div class="kicker">Welcome</div><h1>Let's find your gaming PC.</h1></div>
+      <p class="lede">Install <b style="color:var(--text)">Sunshine</b> on the computer you want to stream from, then add it here. It takes about a minute.</p>
+      <div class="btns"><button class="btn primary f" id="go-add">${ICON.plus} Add a host</button>
+      <button class="btn f" id="go-pads">${ICON.pad} Pair a controller</button></div></div>`;
+    $("#go-add").onclick = () => { showPage("hosts"); setTimeout(() => focusEl($("#page-hosts .f")), 60); };
+    $("#go-pads").onclick = () => { showPage("controllers"); setTimeout(() => focusEl($("#page-controllers .f")), 60); };
+    return;
+  }
+  const host = S.hosts.find(h => h.address === S.activeHost) || S.hosts[0];
+  const chips = S.hosts.length > 1 ? `<div class="hostbar">${S.hosts.map(h =>
+    `<button class="chip f ${h.address === host.address ? "sel" : ""}" data-host="${esc(h.address)}"><span class="dot ${h.online ? "ok" : ""}"></span>${esc(h.name)}</button>`).join("")}</div>` : "";
+  const apps = S.apps[host.address];
+  let shelf;
+  if (!host.online) {
+    shelf = `<div class="empty" style="margin-top:0"><p class="lede">${esc(host.name)} isn't answering. Make sure it's on and Sunshine is running${host.address.startsWith("100.") ? ", and that Tailscale is connected on both machines" : ""}.</p>
+      <div class="btns"><button class="btn f" id="retry">${ICON.restart} Try again</button></div></div>`;
+  } else if (!apps) {
+    shelf = `<p class="lede"><span class="spinner"></span>&nbsp; Asking ${esc(host.name)} for its games…</p>`;
+  } else if (S.appsErr[host.address]) {
+    shelf = `<div class="empty" style="margin-top:0"><p class="lede">Couldn't load the game list: ${esc(S.appsErr[host.address])}</p>
+      <div class="btns"><button class="btn f" id="retry">${ICON.restart} Try again</button></div></div>`;
+  } else {
+    shelf = `<div class="shelf-wrap"><div class="shelf">${apps.map(a =>
+      `<button class="tile f" data-app="${esc(a)}"><div class="art" style="${tileArt(a)}"></div><div class="glyph">${esc(glyph(a))}</div><div class="name">${esc(a)}</div></button>`).join("")}
+      <button class="tile special f" id="open-classic"><div>${ICON.moon.replace("<svg", '<svg style="width:2.4rem;height:2.4rem;margin-bottom:.8rem"')}<div class="name" style="position:static">Classic Moonlight</div></div></button></div></div>`;
+  }
+  const first = apps && apps[0];
+  body.innerHTML = `${chips}
+    <div class="hero"><div class="kicker"><span class="dot ${host.online ? "ok" : "bad"}"></span>${esc(host.name)}</div>
+      <h1 id="hero-title">${esc(S.focusedApp && apps?.includes(S.focusedApp) ? S.focusedApp : first || host.name)}</h1>
+      <div class="meta" id="hero-meta">${host.online ? streamSummary() : "Offline"}</div></div>
+    ${shelf}`;
+  $$(".chip", body).forEach(c => c.onclick = () => { S.activeHost = c.dataset.host; localStorage.setItem("lantern.host", S.activeHost); renderPlay(); setTimeout(() => focusEl($(".tile.f") || c), 50); });
+  $$(".tile[data-app]", body).forEach(t => {
+    t.onfocus = () => { S.focusedApp = t.dataset.app; $("#hero-title").textContent = t.dataset.app; };
+    t.onclick = () => launch(host, t.dataset.app);
+  });
+  const oc = $("#open-classic"); if (oc) { oc.onclick = () => session("moonlight", "Opening classic Moonlight"); oc.onfocus = () => $("#hero-title").textContent = "Classic Moonlight"; }
+  const r = $("#retry"); if (r) r.onclick = async () => { delete S.apps[host.address]; await refreshState(); renderPlay(); loadApps(host); };
+  if (host.online && !apps) loadApps(host);
+}
+function streamSummary() {
+  const s = S.settings;
+  const res = { "1280x720": "720p", "1920x1080": "1080p", "2560x1440": "1440p", "3840x2160": "4K" }[s.resolution] || s.resolution;
+  return `${res} · ${s.fps} fps · ${s.bitrate} Mbps · ${s.codec}`;
+}
+async function loadApps(host) {
+  try { const d = await api("/api/apps?address=" + encodeURIComponent(host.address)); S.apps[host.address] = d.apps; delete S.appsErr[host.address]; }
+  catch (e) { S.apps[host.address] = []; S.appsErr[host.address] = e.message; }
+  if (S.page === "play") { const had = document.activeElement?.classList.contains("tab"); renderPlay(); if (!had) setTimeout(() => focusEl(defaultFocus()), 30); }
+}
+async function launch(host, app) {
+  $("#launch-title").textContent = app;
+  $("#launch-sub").innerHTML = `Streaming from ${esc(host.name)}. To come back here, hold <b style="color:var(--text)">Start + Select + L1 + R1</b>.`;
+  $("#launching").classList.add("open");
+  try { await api("/api/launch", { address: host.address, app }); }
+  catch (e) { $("#launching").classList.remove("open"); toast(e.message, true); }
+}
+async function session(action, label) {
+  if (label) { $("#launch-title").textContent = label; $("#launch-sub").textContent = ""; $("#launching").classList.add("open"); }
+  try { await api("/api/session", { action }); }
+  catch (e) { $("#launching").classList.remove("open"); toast(e.message, true); }
+}
+
+// ---------- Hosts
+async function renderHosts() {
+  $("#host-list").innerHTML = S.hosts.map(h => `
+    <button class="row f" data-host="${esc(h.address)}"><span class="ico">${ICON.pc}</span>
+      <span class="grow"><div class="t">${esc(h.name)}</div><div class="s">${esc(h.address)}${h.address.startsWith("100.") ? " · via Tailscale" : ""}</div></span>
+      <span class="tag ${h.online ? "ok" : ""}">${h.online ? "Online" : "Offline"}</span></button>`).join("") +
+    `<button class="row f" id="add-manual"><span class="ico">${ICON.key}</span><span class="grow"><div class="t">Enter an address</div><div class="s">IP address or hostname of your PC</div></span></button>`;
+  $$("#host-list [data-host]").forEach(b => b.onclick = () => hostMenu(S.hosts.find(h => h.address === b.dataset.host)));
+  $("#add-manual").onclick = () => keyboard("Host address", "", v => v && pairFlow(v, v));
+  $("#discover-list").innerHTML = `<p class="note"><span class="spinner"></span>&nbsp; Looking…</p>`;
+  try { S.discovered = (await api("/api/discover")).hosts; } catch { S.discovered = []; }
+  if (S.page !== "hosts") return;
+  const known = new Set(S.hosts.map(h => h.address));
+  const fresh = S.discovered.filter(d => !known.has(d.address));
+  $("#discover-list").innerHTML = fresh.length ? fresh.map(d => `
+    <button class="row f" data-addr="${esc(d.address)}" data-name="${esc(d.name)}"><span class="ico">${d.via === "tailscale" ? ICON.globe : ICON.net}</span>
+      <span class="grow"><div class="t">${esc(d.name)}</div><div class="s">${esc(d.address)} · ${d.via === "tailscale" ? "Tailscale" + (d.online ? "" : " (offline)") : "On this network"}</div></span>
+      <span class="tag amber">Add</span></button>`).join("")
+    : `<p class="note">Nothing new found. If your PC runs Sunshine on this network it should appear here. Otherwise, enter its address.</p>`;
+  $$("#discover-list [data-addr]").forEach(b => b.onclick = () => pairFlow(b.dataset.addr, b.dataset.name));
+}
+function hostMenu(h) {
+  openModal(`<h1>${esc(h.name)}</h1><p class="lede">${esc(h.address)}</p><div class="actions">
+    <button class="btn primary f" id="hm-play">Show games</button>
+    <button class="btn f" id="hm-repair">Pair again</button>
+    <button class="btn f" id="hm-remove">Remove</button>
+    <button class="btn f" id="hm-close">Close</button></div>`);
+  $("#hm-play").onclick = () => { closeModal(); S.activeHost = h.address; localStorage.setItem("lantern.host", h.address); showPage("play"); setTimeout(() => focusEl(defaultFocus()), 80); };
+  $("#hm-repair").onclick = () => pairFlow(h.address, h.name);
+  $("#hm-remove").onclick = async () => { await api("/api/hosts/remove", { address: h.address }); closeModal(); await refreshState(); renderHosts(); toast("Removed " + h.name); };
+  $("#hm-close").onclick = closeModal;
+}
+async function pairFlow(address, name) {
+  if (!S.system.pin_pairing) {
+    openModal(`<h1>Pair in classic Moonlight</h1><p class="lede">This Moonlight version can't pair from here. Open classic Moonlight, add ${esc(address)}, and come back. Your host will show up here afterwards.</p>
+      <div class="actions"><button class="btn primary f" id="pc-go">Open classic Moonlight</button><button class="btn f" id="pc-x">Cancel</button></div>`);
+    $("#pc-go").onclick = () => { closeModal(); session("moonlight", "Opening classic Moonlight"); };
+    $("#pc-x").onclick = closeModal; return;
+  }
+  let pin;
+  try { pin = (await api("/api/hosts/pair", { address, name })).pin; } catch (e) { toast(e.message, true); return; }
+  openModal(`<h1>Pair with ${esc(name)}</h1>
+    <p class="lede">On your PC, open Sunshine's web page (<b style="color:var(--text)">https://localhost:47990</b>), go to the <b style="color:var(--text)">PIN</b> tab, and enter:</p>
+    <div class="pin">${[...pin].map(d => `<span>${d}</span>`).join("")}</div>
+    <p class="note" id="pair-status"><span class="spinner"></span>&nbsp; Waiting for you to enter the PIN…</p>
+    <div class="actions"><button class="btn f" id="pair-x">Cancel</button></div>`);
+  $("#pair-x").onclick = closeModal;
+  const started = Date.now();
+  while ($("#scrim.open") && $("#pair-status")) {
+    await sleep(1200);
+    let st; try { st = await api("/api/pair"); } catch { continue; }
+    if (st.address !== address) break;
+    if (st.status === "paired") {
+      closeModal(); await refreshState(); S.activeHost = address; localStorage.setItem("lantern.host", address);
+      toast(`Paired with ${name}`); showPage("play"); setTimeout(() => focusEl(defaultFocus()), 300); break;
+    }
+    if (st.status === "failed") { $("#pair-status").textContent = "Pairing failed. " + (st.message || "Check that Sunshine is running, then try again."); break; }
+    if (Date.now() - started > 180000) { $("#pair-status").textContent = "Timed out. Try again when you're at your PC."; break; }
+  }
+}
+
+// ---------- Controllers
+let btTimer;
+async function renderBT(refocus = false) {
+  clearTimeout(btTimer);
+  try { const d = await api("/api/bt"); S.bt = d.devices; S.scanning = d.scanning; } catch (e) { S.bt = []; }
+  if (S.page !== "controllers") return;
+  const focusedMac = document.activeElement?.dataset?.mac;
+  const focusedScan = document.activeElement?.id === "bt-scan";
+  const list = $("#bt-list");
+  const visible = S.bt.filter(d => d.paired || d.controller || S.scanning);
+  list.innerHTML = `<button class="row f" id="bt-scan"><span class="ico">${S.scanning ? '<span class="spinner"></span>' : ICON.scan}</span>
+      <span class="grow"><div class="t">${S.scanning ? "Scanning…" : "Scan for controllers"}</div><div class="s">${S.scanning ? "Put your controller in pairing mode now" : "Finds controllers in pairing mode"}</div></span></button>` +
+    visible.map(d => `<button class="row f" data-mac="${d.mac}"><span class="ico">${d.controller ? ICON.pad : ICON.bt}</span>
+      <span class="grow"><div class="t">${esc(d.name)}</div><div class="s">${d.connected ? "Connected" + (d.battery != null ? ` · ${d.battery}% battery` : "") : d.paired ? "Paired · turn it on to connect" : "Ready to pair"}</div></span>
+      <span class="tag ${d.connected ? "ok" : d.paired ? "" : "amber"}">${d.connected ? "On" : d.paired ? "Paired" : "Pair"}</span></button>`).join("");
+  $("#bt-scan").onclick = async () => { await api("/api/bt/scan", {}); toast("Scanning for 20 seconds"); renderBT(); };
+  $$("#bt-list [data-mac]").forEach(b => b.onclick = () => btAction(S.bt.find(d => d.mac === b.dataset.mac)));
+  if (focusedMac && $(`#bt-list [data-mac="${focusedMac}"]`)) focusEl($(`#bt-list [data-mac="${focusedMac}"]`));
+  else if (focusedScan || refocus) focusEl($("#bt-scan"));
+  renderStatus();
+  btTimer = setTimeout(renderBT, S.scanning ? 2000 : 4000);
+}
+async function btAction(d) {
+  if (!d.paired) {
+    toast("Pairing " + d.name + "…");
+    try { await api("/api/bt/pair", { mac: d.mac }); toast(d.name + " is paired"); }
+    catch (e) { toast(e.message, true); }
+    return renderBT();
+  }
+  openModal(`<h1>${esc(d.name)}</h1><p class="lede">${d.connected ? "Connected" : "Paired, not connected"}${d.battery != null ? ` · ${d.battery}% battery` : ""}</p>
+    <div class="actions">${d.connected ? `<button class="btn f" data-v="disconnect">Disconnect</button>` : `<button class="btn primary f" data-v="connect">Connect</button>`}
+    <button class="btn f" data-v="remove">Forget</button><button class="btn f" data-v="x">Close</button></div>`);
+  $$("#modal [data-v]").forEach(b => b.onclick = async () => {
+    const v = b.dataset.v; closeModal(); if (v === "x") return;
+    try { await api("/api/bt/" + v, { mac: d.mac }); toast({ connect: "Connected", disconnect: "Disconnected", remove: "Forgot " + d.name }[v]); }
+    catch (e) { toast(e.message, true); }
+    renderBT(true);
+  });
+}
+
+// ---------- Network
+let tsTimer;
+async function renderNetwork() {
+  clearTimeout(tsTimer);
+  const s = S.system;
+  $("#net-list").innerHTML = `
+    <div class="row"><span class="ico">${ICON.net}</span><span class="grow"><div class="t">${s.wired ? "Ethernet" : s.ip ? "Wi-Fi" : "Not connected"}</div>
+      <div class="s">${s.ip ? "Local address " + esc(s.ip) : "Plug in an Ethernet cable"}</div></span><span class="tag ${s.wired ? "ok" : "amber"}">${s.wired ? "Best" : s.ip ? "OK" : "Off"}</span></div>
+    <div class="row"><span class="ico">${ICON.pc}</span><span class="grow"><div class="t">${esc(s.hostname || "lantern")}</div><div class="s">This device's name on your network</div></span></div>
+    ${s.wired ? "" : `<p class="note" style="margin-top:1rem">Wi-Fi works, but Ethernet removes most stutter and input lag. If you can run a cable, do.</p>`}`;
+  let ts; try { ts = await api("/api/tailscale"); } catch { ts = { installed: false }; }
+  if (S.page !== "network") return;
+  S.ts = ts;
+  const b = $("#ts-body");
+  const keep = document.activeElement?.id;
+  if (!ts.installed) {
+    b.innerHTML = `<div class="panel"><p class="note">Tailscale isn't installed. Re-run the installer with Tailscale turned on.</p></div>`;
+  } else if (ts.state === "Running") {
+    b.innerHTML = `<div class="list">
+      <div class="row"><span class="ico">${ICON.globe}</span><span class="grow"><div class="t">Connected</div><div class="s">${esc(ts.name)} · ${esc(ts.ip)}</div></span><span class="tag ok">On</span></div>
+      ${ts.peers.filter(p => p.ip).slice(0, 6).map(p => `<div class="row"><span class="ico">${ICON.pc}</span><span class="grow"><div class="t">${esc(p.name)}</div><div class="s">${esc(p.ip)} · ${esc(p.os)}</div></span><span class="tag ${p.online ? "ok" : ""}">${p.online ? "Online" : "Offline"}</span></div>`).join("")}
+      <button class="row f" id="ts-out"><span class="ico">${ICON.off}</span><span class="grow"><div class="t">Sign out of Tailscale</div></span></button></div>
+      <p class="note" style="margin-top:1rem">Your PCs on Tailscale appear in <b>Hosts → Found nearby</b>. Lower the bitrate to 15-20 Mbps when playing away from home.</p>`;
+    $("#ts-out").onclick = async () => { await api("/api/tailscale/logout", {}); toast("Signed out"); renderNetwork(); };
+  } else if (ts.login_url) {
+    b.innerHTML = `<div class="panel" style="display:flex;gap:2rem;align-items:center"><div class="qr">${ts.qr || ""}</div>
+      <div><div class="t" style="font-size:1.5rem;font-weight:300;margin-bottom:.8rem">Scan with your phone to sign in</div>
+      <p class="note">Or visit<br><b style="word-break:break-all">${esc(ts.login_url)}</b></p>
+      <p class="note" style="margin-top:1rem"><span class="spinner"></span>&nbsp; Waiting…</p></div></div>`;
+  } else {
+    b.innerHTML = `<div class="panel"><p class="note">Sign in with the same Tailscale account your gaming PC uses. Then you can play from any network.</p>
+      <div style="margin-top:1.4rem"><button class="btn primary f" id="ts-in">${ICON.globe} Sign in to Tailscale</button></div></div>`;
+    $("#ts-in").onclick = async () => { toast("Getting a sign-in link…"); try { await api("/api/tailscale/login", {}); } catch (e) { toast(e.message, true); } renderNetwork(); };
+  }
+  if (keep && $("#" + keep)) focusEl($("#" + keep));
+  tsTimer = setTimeout(renderNetwork, ts.state === "Running" ? 10000 : 3000);
+}
+
+// ---------- Settings
+function fmtSetting(s, v) {
+  if (s.type === "bool") return `<span class="toggle ${v ? "on" : ""}"></span>`;
+  if (s.key === "resolution") v = { "1280x720": "720p", "1920x1080": "1080p", "2560x1440": "1440p", "3840x2160": "4K" }[v] || v;
+  if (s.key === "codec" && v === "auto") v = "Automatic";
+  if (s.type === "range") return `<span class="arr">‹</span>${v}<span class="arr">›</span>`;
+  return `<span class="arr">‹</span>${esc(v)}<span class="arr">›</span>`;
+}
+function renderSettings() {
+  let html = "", group = "";
+  for (const s of S.schema) {
+    if (s.group !== group) { group = s.group; html += `<h2 class="group-label">${esc(group)}</h2><div class="list">`; }
+    html += `<button class="row f" data-key="${s.key}" ${s.type !== "bool" ? `data-adjust="${s.key}"` : ""}><span class="grow"><div class="t">${esc(s.label)}</div></span><span class="v">${fmtSetting(s, S.settings[s.key])}</span></button>`;
+    const nxt = S.schema[S.schema.indexOf(s) + 1];
+    if (!nxt || nxt.group !== group) html += `</div>`;
+  }
+  html += `<h2 class="group-label">Everything else</h2><div class="list">
+    <button class="row f" id="set-classic"><span class="ico">${ICON.moon}</span><span class="grow"><div class="t">Open classic Moonlight</div><div class="s">Every Moonlight option, in Moonlight's own menus</div></span></button></div><div style="height:30vh"></div>`;
+  $("#settings-list").innerHTML = html;
+  $$("#settings-list [data-key]").forEach(r => {
+    r.onfocus = () => explain(r.dataset.key);
+    r.onclick = () => { const s = S.schema.find(x => x.key === r.dataset.key); adjustSetting(s.key, 1); };
+  });
+  $("#set-classic").onfocus = () => { $("#settings-explain").innerHTML = `<div class="big">Classic Moonlight</div><p class="note">Opens the standard Moonlight interface with all of its settings. Settings you change there apply when you launch from classic Moonlight. Lantern's settings here apply when you launch from Lantern. Quit Moonlight to come back.</p>`; };
+  $("#set-classic").onclick = () => session("moonlight", "Opening classic Moonlight");
+  explain(S.schema[0]?.key);
+}
+function explain(key) {
+  const s = S.schema.find(x => x.key === key); if (!s) return;
+  const v = S.settings[key];
+  let extra = "";
+  if (s.type === "range") extra = `<div class="meter"><i style="width:${((v - s.min) / (s.max - s.min)) * 100}%"></i></div>`;
+  $("#settings-explain").innerHTML = `<h2>${esc(s.group)}</h2><div class="big">${esc(s.label)}</div>${extra}
+    <p class="note" style="margin-top:1rem">${esc(s.hint || "")}</p>
+    <p class="note" style="margin-top:1.4rem;color:var(--faint)">${s.type === "bool" ? "Press A to toggle." : "Press left or right to change."}</p>`;
+}
+let saveTimer;
+function adjustSetting(key, delta) {
+  const s = S.schema.find(x => x.key === key); if (!s) return;
+  let v = S.settings[key];
+  if (s.type === "bool") v = !v;
+  else if (s.type === "range") v = Math.max(s.min, Math.min(s.max, Number(v) + delta * s.step));
+  else { const i = s.options.indexOf(String(v)); v = s.options[(i + delta + s.options.length) % s.options.length]; }
+  S.settings[key] = v;
+  const row = $(`#settings-list [data-key="${key}"] .v`); if (row) row.innerHTML = fmtSetting(s, v);
+  explain(key);
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => api("/api/settings", S.settings).catch(e => toast(e.message, true)), 400);
+}
+
+// ============================================================ modals
+let modalReturn = null, modalKeyboardHandler = null;
+function openModal(html) {
+  if (!$("#scrim.open")) modalReturn = document.activeElement;
+  $("#modal").innerHTML = html;
+  $("#scrim").classList.add("open");
+  setTimeout(() => focusEl($(".f", $("#modal"))), 30);
+}
+function closeModal() {
+  $("#scrim").classList.remove("open");
+  modalKeyboardHandler = null;
+  if (modalReturn && document.contains(modalReturn)) focusEl(modalReturn); else focusEl(defaultFocus());
+}
+
+function openPower() {
+  if ($("#scrim.open")) return;
+  const d = S.system.desktop;
+  openModal(`<h1>Power</h1><p class="lede">Leave Lantern or turn things off.</p><div class="list" style="margin-top:1.6rem">
+    <button class="row f" data-p="moonlight"><span class="ico">${ICON.moon}</span><span class="grow"><div class="t">Classic Moonlight</div><div class="s">Moonlight's standard interface</div></span></button>
+    ${d ? `<button class="row f" data-p="desktop"><span class="ico">${ICON.desk}</span><span class="grow"><div class="t">Switch to desktop</div><div class="s">The full Raspberry Pi desktop. Use "Return to Lantern" there to come back.</div></span></button>` : ""}
+    <button class="row f" data-p="shell"><span class="ico">${ICON.term}</span><span class="grow"><div class="t">Exit to terminal</div><div class="s">Type <b>lantern</b> to come back</div></span></button>
+    <button class="row f" data-p="reboot"><span class="ico">${ICON.restart}</span><span class="grow"><div class="t">Restart</div></span></button>
+    <button class="row f" data-p="poweroff"><span class="ico">${ICON.off}</span><span class="grow"><div class="t">Shut down</div></span></button></div>`);
+  const labels = { moonlight: "Opening classic Moonlight", desktop: "Switching to desktop", shell: "Exiting to terminal", reboot: "Restarting", poweroff: "Shutting down" };
+  $$("#modal [data-p]").forEach(b => b.onclick = () => { closeModal(); session(b.dataset.p, labels[b.dataset.p]); });
+}
+$("#power-btn").onclick = openPower;
+
+// On-screen keyboard for typing a host address with a controller.
+function keyboard(title, initial, done) {
+  let val = initial;
+  const rows = ["1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm.:_"];
+  openModal(`<h1>${esc(title)}</h1><p class="lede">For example 192.168.1.40, or gaming-pc.local</p>
+    <div class="field" id="kb-field"></div>
+    <div class="keys">${rows.join("").split("").map(c => `<button class="key f" data-c="${c}">${c}</button>`).join("")}
+      <button class="key wide f" data-c="back">Delete</button><button class="key wide f" data-c="clear">Clear</button>
+      <button class="key wide f" data-c="cancel">Cancel</button><div style="grid-column:span 2"></div>
+      <button class="key wide go f" data-c="done">Done</button></div>`);
+  const field = $("#kb-field"); const paint = () => field.textContent = val; paint();
+  $$("#modal .key").forEach(k => k.onclick = () => {
+    const c = k.dataset.c;
+    if (c === "back") val = val.slice(0, -1);
+    else if (c === "clear") val = "";
+    else if (c === "cancel") return closeModal();
+    else if (c === "done") { closeModal(); return done(val.trim()); }
+    else val += c;
+    paint();
+  });
+  // A physical keyboard types straight into the field.
+  modalKeyboardHandler = e => {
+    if (e.key.length === 1 && /[a-z0-9.\-:_]/i.test(e.key)) { val += e.key.toLowerCase(); paint(); return true; }
+    if (e.key === "Backspace") { val = val.slice(0, -1); paint(); return true; }
+    if (e.key === "Enter" && !document.activeElement?.classList.contains("key")) { closeModal(); done(val.trim()); return true; }
+    return false;
+  };
+}
+
+// ============================================================ boot
+(async () => {
+  await refreshState();
+  showPage("play");
+  setTimeout(() => focusEl(defaultFocus()), 100);
+  setInterval(async () => { await refreshState(); if (S.page === "hosts" && !$("#scrim.open")) {} }, 10000);
+  api("/api/bt").then(d => { S.bt = d.devices; renderStatus(); }).catch(() => {});
+})();
+</script>
+</body>
+</html>

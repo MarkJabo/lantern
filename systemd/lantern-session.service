@@ -1,0 +1,26 @@
+[Unit]
+Description=Lantern TV launcher on tty1
+After=systemd-user-sessions.service plymouth-quit-wait.service lantern-api.service getty@tty1.service
+Wants=lantern-api.service
+Conflicts=getty@tty1.service display-manager.service
+
+[Service]
+User=__USER__
+# A real login session: gives the launcher and Moonlight access to the
+# display, input devices and audio without running anything as root.
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+UtmpIdentifier=tty1
+UtmpMode=user
+ExecStart=/opt/lantern/lib/lantern-session
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

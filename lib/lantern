@@ -1,0 +1,9 @@
+#!/bin/bash
+# `lantern` - get back to the launcher from a terminal or the desktop.
+case "${1:-}" in
+  ""|start) exec sudo -n /usr/local/lib/lantern/lantern-priv launcher ;;
+  logs)     tail -n 60 "$HOME"/.local/state/lantern/*.log; journalctl -u lantern-api -u lantern-session -n 40 --no-pager ;;
+  restart)  sudo systemctl restart lantern-api lantern-session ;;
+  uninstall) exec sudo /opt/lantern/uninstall.sh ;;
+  *) echo "usage: lantern [start|logs|restart|uninstall]" ;;
+esac

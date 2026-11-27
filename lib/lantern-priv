@@ -1,0 +1,27 @@
+#!/bin/bash
+# The only things Lantern is allowed to do as root. Installed root-owned and
+# whitelisted in /etc/sudoers.d/lantern; it accepts exactly these verbs.
+set -u
+case "${1:-}" in
+  desktop)
+    # lantern-session Conflicts= display-manager, so starting one stops the other.
+    systemctl --no-block start display-manager.service
+    ;;
+  launcher)
+    systemctl --no-block start lantern-session.service
+    ;;
+  shell)
+    chvt 2
+    systemctl --no-block stop lantern-session.service
+    ;;
+  reboot)
+    systemctl reboot
+    ;;
+  poweroff)
+    systemctl poweroff
+    ;;
+  *)
+    echo "usage: lantern-priv desktop|launcher|shell|reboot|poweroff" >&2
+    exit 2
+    ;;
+esac

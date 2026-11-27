@@ -1,0 +1,14 @@
+[Unit]
+Description=Lantern API (local only)
+After=network-online.target bluetooth.service tailscaled.service
+Wants=network-online.target
+
+[Service]
+User=__USER__
+Environment=LANTERN_UI=/opt/lantern/ui
+ExecStart=/usr/bin/python3 /opt/lantern/lib/lantern-api.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,73 @@
+#!/bin/bash
+# Lantern session supervisor. Runs on tty1 as the normal user.
+#
+# Loop:  show the launcher (Chromium kiosk inside cage)
+#        -> the launcher writes an "intent" and closes the kiosk
+#        -> run that intent on the bare display (Moonlight gets direct
+#           KMS access, which is what enables hardware HEVC decoding)
+#        -> back to the launcher.
+
+STATE="$HOME/.local/state/lantern"
+PRIV="/usr/local/lib/lantern/lantern-priv"
+URL="http://127.0.0.1:8737/"
+mkdir -p "$STATE"
+log() { echo "$(date '+%F %T') $*" >>"$STATE/session.log"; }
+
+BROWSER="$(command -v chromium || command -v chromium-browser)"
+if [ -z "$BROWSER" ]; then log "no chromium found"; exit 1; fi
+
+# Wait for the API to come up (it starts in parallel at boot).
+for _ in $(seq 1 100); do
+  curl -fs -o /dev/null "${URL}api/state" && break
+  sleep 0.2
+done
+
+fails=0
+while true; do
+  rm -f "$STATE/intent.kind" "$STATE/intent.argv"
+  started=$(date +%s)
+
+  cage -s -- "$BROWSER" \
+    --kiosk --app="$URL" \
+    --ozone-platform=wayland \
+    --user-data-dir="$HOME/.local/share/lantern/chromium" \
+    --no-first-run --noerrdialogs --disable-infobars \
+    --disable-translate --disable-features=Translate,MediaRouter \
+    --password-store=basic --check-for-update-interval=31536000 \
+    --autoplay-policy=no-user-gesture-required \
+    --disable-session-crashed-bubble --hide-crash-restore-bubble \
+    >>"$STATE/kiosk.log" 2>&1
+
+  kind="$(cat "$STATE/intent.kind" 2>/dev/null || echo none)"
+  log "kiosk closed, intent=$kind"
+
+  case "$kind" in
+    stream|moonlight)
+      fails=0
+      argv=()
+      mapfile -d '' -t argv <"$STATE/intent.argv"
+      # Clean environment for KMS: no Wayland/X left over from the kiosk.
+      env -u WAYLAND_DISPLAY -u DISPLAY "${argv[@]}" >>"$STATE/moonlight.log" 2>&1
+      log "moonlight exited ($?)"
+      ;;
+    desktop|shell|reboot|poweroff)
+      sudo -n "$PRIV" "$kind"
+      exit 0
+      ;;
+    reload)
+      fails=0
+      ;;
+    *)
+      # Kiosk crashed or was closed by hand. Relaunch, backing off if it
+      # keeps dying so we don't spin the CPU.
+      if [ $(( $(date +%s) - started )) -lt 10 ]; then fails=$((fails + 1)); else fails=0; fi
+      if [ "$fails" -ge 5 ]; then
+        log "kiosk keeps failing; check $STATE/kiosk.log"
+        sleep 15
+        fails=0
+      else
+        sleep 1
+      fi
+      ;;
+  esac
+done
