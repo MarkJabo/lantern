@@ -51,6 +51,7 @@ class FakeDevice:
     def __init__(self, kind, family="xbox", name="Pad"):
         self.kind, self.family, self.name = kind, family, name
         self.uniq, self.bluetooth = "", True
+        self.last_event = 0.0
 
     def battery(self):
         return None
