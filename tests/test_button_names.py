@@ -52,6 +52,7 @@ class FakeDevice:
         self.kind, self.family, self.name = kind, family, name
         self.uniq, self.bluetooth = "", True
         self.last_event = 0.0
+        self.live = True
 
     def battery(self):
         return None
