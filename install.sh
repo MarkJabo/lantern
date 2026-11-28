@@ -59,7 +59,9 @@ if [ "$MODE" = full ]; then
   echo "${off}${dim}   Moonlight game streaming for your TV${off}"
 fi
 if [ "$(id -u)" -ne 0 ]; then
-  sudo -v
+  # `sudo -v` asks for a password even with NOPASSWD rules (verifypw=all), so
+  # only fall back to it when sudo actually needs one.
+  sudo -n true 2>/dev/null || sudo -v
   # keep sudo alive for the duration
   while true; do sudo -n true; sleep 50; kill -0 "$$" || exit; done 2>/dev/null &
 fi
