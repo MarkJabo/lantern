@@ -30,6 +30,10 @@ The first time Lantern starts, it walks you through three steps. You can skip an
 
 Later, a new controller in pairing mode is paired automatically when no controller or keyboard is connected. Otherwise Lantern shows a small "wants to connect" card and lets you decide. If automatic pairing fails three times in a row for the same controller, Lantern stops trying it on its own.
 
+**Pair again** on a controller that's connected but not responding first restarts it, and only pairs it from scratch once it's in pairing mode, so choosing it by mistake never breaks a pairing that works. Every pairing step gives up within 20 seconds and says why, with one next step. A controller that connects without working (its driver didn't start) is restarted automatically, a few times with growing pauses. Bluetooth mice and keyboards pair from **Controllers → Scan** too; a mouse gets a cursor sized for the TV that hides again when you use the controller.
+
+**Radio.** The Pi's Bluetooth shares one radio with its Wi-Fi, and USB 3 ports (the blue ones) and 2.4 GHz wireless receivers disturb the same band. The Controllers page warns about these. With a network cable connected, turn Wi-Fi off on the **Network** page. Plug receivers into a black USB 2 port, or use Bluetooth keyboards and mice instead: they share the radio without fighting it. Scanning for new devices also slows connected controllers for its 30 seconds, so Lantern never scans during a game or while a controller is starting up.
+
 ## Controls
 
 Button names on screen follow your controller: PlayStation names for a DualSense or DualShock, Xbox names for everything else.
@@ -71,7 +75,7 @@ When you come back from a game, focus lands on the game you just left.
 ## Updating
 
 - On the TV: **Power menu → Update Lantern**. It shows the installed and latest version, then downloads and installs the update and restarts the launcher.
-- From a terminal: `lantern update`.
+- From a terminal: `lantern update` (it waits for you to leave a game; `--force` skips that).
 - Running the install one-liner again on a Pi that already has Lantern does the same quick update. To force a full reinstall, pass an option: `... | bash -s -- --full`.
 - **Automatic updates** (Settings, on by default): Lantern checks at startup and every 6 hours, shows *Update available* in the top bar, and installs updates only while it's asleep.
 
@@ -115,7 +119,7 @@ Everything personal stays on the Pi: PCs, settings and per-game settings in `~/.
 - Install problems: `/var/log/lantern-install.log`. Update problems: `/var/log/lantern-update.log`
 - Black screen or no HEVC: set Video codec to H.264 in Settings, then check `~/.local/state/lantern/moonlight.log`
 - No sound: check that the TV is the audio output in classic Moonlight's settings (Settings → More)
-- Controller works on the home screen but not in games, on an Apollo / Vibepollo PC: if the host has its *DualSense USB audio and haptics* component installed, its DualSense emulation can fail to show up as a controller. Set the host's gamepad type to DS4 (`gamepad = vhf_ds4` in its `sunshine.conf`, or in its web UI), or reinstall the host without that component.
+- Controller works on the home screen but not in games, on a Vibepollo PC: if the host has its *DualSense USB audio and haptics* component installed, its DualSense emulation goes through that component's USB device, which can fail to appear (its log says *Composite DualSense did not enumerate*). Its waveform haptics need a Moonlight client that supports them, which stock Moonlight doesn't. Either disable *USBip 3.X Emulated Host Controller* in the PC's Device Manager and set the gamepad type to *Vibepollo Virtual Gamepad (automatic)* (`gamepad = vhf`: a DualSense for PlayStation controllers, an Xbox Series pad for the rest), or use DS4 for everything (`gamepad = vhf_ds4`).
 - Controllers drop out: with a network cable plugged in, turn Wi-Fi off. The Pi's Wi-Fi and Bluetooth share one radio.
 - The TV doesn't turn on or off: check **Settings → TV connection**, and turn on CEC in the TV's settings
 - Chromium troubleshooting flags (for example `--remote-debugging-port=9222`) can go in `~/.config/lantern/chromium-flags`, one per line. Environment for the kiosk compositor (wlroots variables, or `CAGE_ARGS`) can go in `~/.config/lantern/cage.env`, in shell syntax.
