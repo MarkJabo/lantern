@@ -2,12 +2,50 @@
 # The only things Lantern is allowed to do as root. Installed root-owned and
 # whitelisted in /etc/sudoers.d/lantern; it accepts exactly these verbs.
 set -u
+REPO="MarkJabo/lantern"
+LOG_DIR=/run/lantern
+LOG="$LOG_DIR/update.log"
+
+do_update() {
+  # Runs inside its own transient systemd unit (see the `update` verb), so
+  # restarting lantern-api, which usually asked for the update, can't kill it.
+  set -o pipefail
+  exec >>"$LOG" 2>&1
+  trap 'echo "FAIL ${FAIL_MSG:-unexpected error (line $LINENO)}"' ERR
+  set -e
+  echo "STEP Checking for the latest version"
+  FAIL_MSG="Couldn't reach GitHub. Check the internet connection."
+  SHA="$(curl -fsSL --max-time 15 -H 'Accept: application/vnd.github.sha' \
+           "https://api.github.com/repos/$REPO/commits/main" 2>/dev/null || true)"
+  if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+    SHA="$(git ls-remote "https://github.com/$REPO.git" refs/heads/main 2>/dev/null | cut -f1 || true)"
+  fi
+  [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || SHA=main
+  echo "INFO commit $SHA"
+  TMP="$(mktemp -d)"
+  trap 'rm -rf "$TMP"' EXIT
+  echo "STEP Downloading"
+  FAIL_MSG="Download failed."
+  curl -fsSL --max-time 120 "https://github.com/$REPO/archive/$SHA.tar.gz" | tar -xz -C "$TMP"
+  SRC="$(find "$TMP" -mindepth 1 -maxdepth 1 -type d | head -n1)"
+  [ -f "$SRC/install.sh" ]
+  echo "STEP Installing"
+  FAIL_MSG="The installer failed. Run 'lantern update' in a terminal to see why."
+  LANTERN_USER="$(sed -n 's/^User=//p' /etc/systemd/system/lantern-api.service | head -n1)"
+  [ -n "$LANTERN_USER" ]
+  LANTERN_USER="$LANTERN_USER" LANTERN_COMMIT="$SHA" bash "$SRC/install.sh" --update
+  echo "DONE $SHA"
+}
+
 case "${1:-}" in
   desktop)
     # lantern-session Conflicts= display-manager, so starting one stops the other.
     systemctl --no-block start display-manager.service
     ;;
   launcher)
+    # Lantern's login session lives on tty1, and cage waits until that VT is
+    # in front. Coming from the terminal (tty2) or the desktop, switch first.
+    chvt 1 2>/dev/null || true
     systemctl --no-block start lantern-session.service
     ;;
   shell)
@@ -20,8 +58,26 @@ case "${1:-}" in
   poweroff)
     systemctl poweroff
     ;;
+  update)
+    if [ "${2:-}" = "--now" ]; then
+      do_update
+      exit $?
+    fi
+    if systemctl is-active --quiet lantern-update.service; then
+      echo "An update is already running."
+      exit 0
+    fi
+    mkdir -p "$LOG_DIR"
+    : >"$LOG"
+    chmod 755 "$LOG_DIR"
+    chmod 644 "$LOG"
+    systemctl reset-failed lantern-update.service 2>/dev/null || true
+    systemd-run --unit=lantern-update --description="Lantern update" --collect --quiet \
+      /usr/local/lib/lantern/lantern-priv update --now
+    echo "Update started. Progress: $LOG"
+    ;;
   *)
-    echo "usage: lantern-priv desktop|launcher|shell|reboot|poweroff" >&2
+    echo "usage: lantern-priv desktop|launcher|shell|reboot|poweroff|update" >&2
     exit 2
     ;;
 esac

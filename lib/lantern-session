@@ -22,11 +22,24 @@ for _ in $(seq 1 100); do
   sleep 0.2
 done
 
+# Extra Chromium flags for troubleshooting, one per line, e.g.
+#   --remote-debugging-port=9222
+EXTRA=()
+if [ -f "$HOME/.config/lantern/chromium-flags" ]; then
+  mapfile -t EXTRA < <(grep -v '^\s*\(#\|$\)' "$HOME/.config/lantern/chromium-flags")
+fi
+
 fails=0
 while true; do
   rm -f "$STATE/intent.kind" "$STATE/intent.argv"
   started=$(date +%s)
+  # Keep the kiosk log from growing forever.
+  if [ -f "$STATE/kiosk.log" ] && [ "$(stat -c %s "$STATE/kiosk.log")" -gt 2000000 ]; then
+    mv -f "$STATE/kiosk.log" "$STATE/kiosk.log.old"
+  fi
 
+  # GPU compositing and rasterization are already on here (Raspberry Pi OS's
+  # /etc/chromium.d enables them; ANGLE on V3D), so no GPU flags are needed.
   cage -s -- "$BROWSER" \
     --kiosk --app="$URL" \
     --ozone-platform=wayland \
@@ -36,6 +49,7 @@ while true; do
     --password-store=basic --check-for-update-interval=31536000 \
     --autoplay-policy=no-user-gesture-required \
     --disable-session-crashed-bubble --hide-crash-restore-bubble \
+    "${EXTRA[@]}" \
     >>"$STATE/kiosk.log" 2>&1
 
   kind="$(cat "$STATE/intent.kind" 2>/dev/null || echo none)"

@@ -1,9 +1,22 @@
 #!/bin/bash
 # `lantern` - get back to the launcher from a terminal or the desktop.
+PRIV=/usr/local/lib/lantern/lantern-priv
 case "${1:-}" in
-  ""|start) exec sudo -n /usr/local/lib/lantern/lantern-priv launcher ;;
-  logs)     tail -n 60 "$HOME"/.local/state/lantern/*.log; journalctl -u lantern-api -u lantern-session -n 40 --no-pager ;;
+  ""|start) exec sudo -n "$PRIV" launcher ;;
+  logs)     tail -n 60 "$HOME"/.local/state/lantern/*.log; journalctl -u lantern-api -u lantern-session -u lantern-update -n 40 --no-pager ;;
   restart)  sudo systemctl restart lantern-api lantern-session ;;
+  version)  echo "Lantern $(cat /opt/lantern/VERSION 2>/dev/null || echo unknown) ($(cut -c1-7 /opt/lantern/COMMIT 2>/dev/null || echo "?"))" ;;
+  update)
+    sudo -n "$PRIV" update || exit 1
+    # Follow the progress log until the update reports DONE or FAIL.
+    LOG=/run/lantern/update.log
+    for _ in $(seq 1 600); do
+      [ -f "$LOG" ] && grep -qE '^(DONE|FAIL)' "$LOG" && break
+      sleep 0.5
+    done
+    sed -n 's/^STEP /  ● /p; s/^FAIL /  ✕ /p; s/^DONE \(.......\).*/  ✓ Updated to \1/p' "$LOG"
+    grep -q '^DONE' "$LOG"
+    ;;
   uninstall) exec sudo /opt/lantern/uninstall.sh ;;
-  *) echo "usage: lantern [start|logs|restart|uninstall]" ;;
+  *) echo "usage: lantern [start|logs|restart|update|version|uninstall]" ;;
 esac
