@@ -790,7 +790,14 @@ addEventListener("gamepadconnected", () => { renderStatus(); Onb.inputChanged();
 addEventListener("gamepaddisconnected", () => renderStatus());
 
 // ============================================================ pages
+// While the Controllers page or the controller step of setup is open, ask the
+// API to look for controllers more often (it scans rarely while one is in use).
+setInterval(() => {
+  const watching = S.page === "controllers" || (Onb.open && Onb.step === 1);
+  if (watching && !asleep() && !topLayer()?.matches?.("#moment")) api("/api/bt/watch", { on: true }).catch(() => {});
+}, 10000);
 function showPage(name) {
+  if (name === "controllers" && S.page !== "controllers") api("/api/bt/watch", { on: true }).catch(() => {});
   S.page = name;
   $$(".tab").forEach(t => t.classList.toggle("active", t.dataset.page === name));
   $$(".page").forEach(p => p.classList.toggle("active", p.id === "page-" + name));
@@ -1357,6 +1364,7 @@ const Onb = {
       <div class="ob-actions" id="ob-actions"><button class="btn f" id="ob-skip">Skip this step</button></div>`);
     $("#ob-skip").onclick = () => this.go(2);
     setTimeout(() => focusEl($("#ob-skip")), 30);
+    api("/api/bt/watch", { on: true }).catch(() => {});
     this.inputChanged();
   },
   inputChanged() {

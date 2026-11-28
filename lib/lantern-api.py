@@ -1218,17 +1218,18 @@ INPUT.family_hint = lambda: lantern_input.family_from_names(
     [d["name"] for d in BT.devices() if d["paired"] and d["controller"]])
 
 
+BT_WATCH = {"until": 0}  # the Controllers page or setup is open (the UI renews this)
+
+
 def bt_policy():
-    """When background Bluetooth discovery may run, and whether it pairs on its own."""
-    if POWER.mode != "launcher":
-        return False, None  # never during a stream: inquiry scans add controller lag
-    if POWER.state == "asleep" and BT.has_paired_controller():
-        return False, None
+    """When background Bluetooth discovery may run (see lantern_bt.scan_schedule)."""
     if INPUT.available:
-        someone = INPUT.someone_connected()
+        pads, someone = INPUT.pad_count(), INPUT.someone_connected()
     else:
-        someone = any(d["connected"] and d["controller"] for d in BT.devices())
-    return True, "offer" if someone else "auto"
+        pads = sum(1 for d in BT.devices() if d["connected"] and d["controller"])
+        someone = pads > 0
+    return lantern_bt.scan_schedule(POWER.mode, POWER.state == "asleep", BT.has_paired_controller(),
+                                    pads, someone, time.time() < BT_WATCH["until"])
 
 
 def end_stream():
@@ -1444,6 +1445,10 @@ class Handler(BaseHTTPRequestHandler):
                 if ok:
                     STATUS.poke()
                 return self.send_json({"ok": ok, "message": msg}, 200 if ok else 400)
+            if path == "/api/bt/watch":
+                # The Controllers page or setup is on screen: scan more often for a while.
+                BT_WATCH["until"] = time.time() + 20 if b.get("on", True) else 0
+                return self.send_json({"ok": True})
             if path == "/api/bt/offer/dismiss":
                 BT.decline_offer(str(b.get("mac", "")))
                 return self.send_json({"ok": True})

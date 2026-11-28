@@ -95,6 +95,28 @@ def offer_candidate(dev, seen, now, recently_paired):
     return is_gamepad(dev.get("Icon"), dev.get("Class"), dev.get("Appearance"))
 
 
+def scan_schedule(screen, asleep, has_paired_controller, pads, someone_connected, watching):
+    """When background discovery may run, how often, and what it does.
+
+    Discovery shares the radio with connected controllers and adds input lag
+    and jitter while it runs, so:
+      screen != "launcher" (a game is streaming)  -> never
+      asleep with a controller paired             -> never
+      no controller connected                     -> often (10/25 s auto-pair, 8/24 s offer)
+      a controller connected                      -> rarely (8 s every 5 min), or often while
+                                                     the Controllers page / setup is open
+    Returns (allowed, mode, (seconds_on, period)); mode "auto" pairs by
+    itself, "offer" only offers (a controller or keyboard is connected)."""
+    if screen != "launcher":
+        return False, None, None
+    if asleep and has_paired_controller:
+        return False, None, None
+    mode = "offer" if someone_connected else "auto"
+    if pads == 0:
+        return True, mode, (10, 25) if mode == "auto" else (8, 24)
+    return True, mode, (8, 24) if watching else (8, 300)
+
+
 def offer_payload(mac, name, pads_connected):
     """The "wants to connect" event. `press` names the shortcut button only
     when there's a connected controller to press it on; with just a keyboard
@@ -534,34 +556,31 @@ class BlueZ:
                 for d in items if offer_candidate(d, self.seen, now, self.recently_paired)]
 
     def autopair_loop(self):
-        """Low-duty background discovery, so a controller in pairing mode is
-        noticed without anyone pressing Scan.
-
-        mode "auto"  (nothing connected): scan 10 s of every 25 s and pair the
-                     first gamepad found, like a console does.
-        mode "offer" (a controller or keyboard is connected): scan 8 s of every
-                     24 s and only offer the new gamepad; the user decides.
-        The policy hook turns this off during streams (inquiry scans add input
-        lag to connected controllers) and while asleep (unless no controller
-        has ever been paired)."""
-        next_scan = 0
+        """Background discovery, so a controller in pairing mode is noticed
+        without anyone pressing Scan. How often is decided by the policy hook
+        (see scan_schedule): never during a stream, rarely while a controller
+        is in use, often when none is connected."""
+        last_scan = 0
         while True:
             time.sleep(1)
             try:
                 if not self.adapter or self.job.state == "running" or not self.policy:
                     continue
-                allowed, mode = self.policy()
+                allowed, mode, duty = self.policy()
                 self.bg_mode = mode if allowed else None
                 now = time.time()
-                user_scanning = now < self.user_scan_until
                 if not allowed:
-                    if self.scanning() and not user_scanning:
+                    # Includes a scan the user started: a game must never share
+                    # the radio with discovery.
+                    if self.scanning():
+                        self.log("bluetooth: stopping discovery (game or sleep)")
+                        self.user_scan_until = 0
                         self.stop_scan()
                     continue
-                if now >= next_scan and not self.scanning():
-                    dur, period = (10, 25) if mode == "auto" else (8, 24)
+                dur, period = duty
+                if now - last_scan >= period and not self.scanning():
                     self.start_scan(dur, background=True)
-                    next_scan = now + period
+                    last_scan = now
                 for mac, name in self._candidates():
                     if mode == "auto" and self.fails.get(mac, 0) < 3:
                         self.log(f"bluetooth: auto-pairing {name}")
