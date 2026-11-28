@@ -866,12 +866,24 @@ class BlueZ:
         that isn't in pairing mode never breaks a pairing that works."""
         mac, path = job.mac, self._dev_path(job.mac)
         name = job.name
-        again = "Hold Create and the PS button (on Xbox: the pair button) until the light flashes fast, " \
-                "then choose Pair again."
         try:
             dev = self._dev(mac)
             name = str(dev.get("Alias") or job.name)
             ctl = is_controller(name, dev.get("Icon"), dev.get("Class"), dev.get("Appearance"))
+            if re.search(r"dualsense|dualshock|wireless controller", name, re.I) and "xbox" not in name.lower():
+                again = "Hold Create (or Share) and the PS button until the light flashes fast, then choose Pair again."
+            elif "xbox" in name.lower():
+                again = "Hold the pair button on top until the Xbox button flashes fast, then choose Pair again."
+            elif ctl:
+                again = "Put it in pairing mode (see its manual), then choose Pair again."
+            else:
+                again = (f"Put {name} in pairing mode (see its manual; often a long press on its Bluetooth or "
+                         "Connect button), then choose Pair again.")
+            # Classic controllers in pairing mode answer every inquiry, so a fresh
+            # sighting proves pairing mode. Bluetooth LE devices and others aren't
+            # reported again while duplicate filtering is on: for them, being in
+            # the list from this scan is enough.
+            fresh_only = ctl and dev.get("Class") is not None
             have_input = bool(self.input and self.input.available)
             # 0. Connected but doing nothing: restart its driver before touching the pairing.
             if dev.get("Connected") and (dev.get("Paired") or dev.get("Bonded")) and ctl and have_input \
@@ -887,7 +899,8 @@ class BlueZ:
             self._step(job, f"Looking for {name} in pairing mode")
             since = time.time() - 8  # heard this recently = still in pairing mode (auto-pairing just did)
             self.start_scan(30)
-            if not self._wait(lambda: self._seen_since(mac, since), STEP_LIMIT):
+            if not self._wait(lambda: self._seen_since(mac, since) or (not fresh_only and "RSSI" in self._dev(mac)),
+                              STEP_LIMIT):
                 raise PairError(f"Couldn't find {name} in pairing mode.", again)
             # 2. Clear a stale bond: the usual reason a controller "won't pair again".
             dev = self._dev(mac)
@@ -907,7 +920,8 @@ class BlueZ:
                 removed_at = time.time()
                 self.start_scan(30)
                 self._step(job, f"Finding {name} again")
-                if not self._wait(lambda: bool(self._dev(mac)) and self._seen_since(mac, removed_at), STEP_LIMIT):
+                if not self._wait(lambda: bool(self._dev(mac)) and (self._seen_since(mac, removed_at) or not fresh_only),
+                                  STEP_LIMIT):
                     raise PairError(f"{name} left pairing mode.", again)
                 self.needs_repair.discard(mac)
             # Inquiry scanning interferes with paging; stop it before pairing.
@@ -941,10 +955,10 @@ class BlueZ:
                     n = e.get_dbus_name() or ""
                     if "AlreadyConnected" not in n and "InProgress" not in n:
                         raise PairError("Paired, but it didn't connect: " + friendly(e),
-                                        "Press the PS / Xbox button to turn it on.")
+                                        "Turn it on, or press a button on it, then choose Connect.")
                 except RuntimeError:
                     raise PairError("Paired, but it didn't connect in time.",
-                                    "Press the PS / Xbox button to turn it on.")
+                                    "Turn it on, or press a button on it, then choose Connect.")
             # 6. Verify the way bluetoothctl info would: Paired, Trusted, Connected.
             self._step(job, "Checking the connection")
             ok = self._wait(lambda: all(self._dev(mac).get(k) for k in ("Paired", "Trusted", "Connected")), 12)

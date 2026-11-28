@@ -284,9 +284,17 @@ def edit(path, want, remove=()):
         return True
     return False
 
+# [LE] scan windows (units of 0.625 ms): Bluetooth LE scanning shares the Pi's
+# one radio with classic controllers like the DualSense. The kernel defaults
+# scan 50% of the time in the background whenever a paired LE device (an Xbox
+# controller, a mouse) is off, and 100% while discovering, which starves a
+# connected DualSense. 11.25 ms windows every 60 / 33.75 ms still find LE
+# devices within a second or two.
 changed = edit("/etc/bluetooth/main.conf",
                {"General": {"FastConnectable": "true", "JustWorksRepairing": "always"},
-                "Policy": {"AutoEnable": "true", "ReconnectAttempts": "7"}},
+                "Policy": {"AutoEnable": "true", "ReconnectAttempts": "7"},
+                "LE": {"ScanIntervalAutoConnect": "96", "ScanWindowAutoConnect": "18",
+                       "ScanIntervalDiscovery": "54", "ScanWindowDiscovery": "18"}},
                # Privacy = device (set by older Lantern versions) breaks
                # reconnection for many controllers. Remove it.
                remove=[("General", "Privacy")])
