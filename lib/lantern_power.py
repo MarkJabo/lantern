@@ -161,7 +161,7 @@ class Power:
             if down:
                 self.last_input = time.time()
                 if self.state != "awake":
-                    self.wake("controller", switch_input=self.state == "asleep" or button == "home")
+                    self.wake(f"controller: {button}", switch_input=self.state == "asleep" or button == "home")
                     self.swallowed.add(button)
                     return False
                 if button == "home":

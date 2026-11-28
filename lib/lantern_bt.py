@@ -20,6 +20,8 @@ import subprocess
 import threading
 import time
 
+PRIV = "/usr/local/lib/lantern/lantern-priv"
+
 try:
     import dbus
     import dbus.mainloop.glib
@@ -176,6 +178,7 @@ class BlueZ:
         self.declined = {}          # mac -> time the user said "not now"
         self.user_scan_until = 0
         self.bg_mode = None
+        self.healing = {}           # mac -> last self-heal attempt
 
     # ------------------------------------------------------------ setup
     def start(self):
@@ -222,6 +225,10 @@ class BlueZ:
             self.error = "No Bluetooth adapter found"
             return False
         self.error = None
+        for d in [dict(ifs[DEVICE]) for ifs in self.objects.values() if DEVICE in ifs]:
+            if d.get("Connected") and is_controller(str(d.get("Name", "")), d.get("Icon"), d.get("Class"),
+                                                    d.get("Appearance")):
+                threading.Thread(target=self._heal_input, args=(str(d["Address"]), 12), daemon=True).start()
         try:
             mgr = dbus.Interface(self.bus.get_object(BLUEZ, "/org/bluez"), "org.bluez.AgentManager1")
             try:
@@ -286,10 +293,12 @@ class BlueZ:
             self.seen[str(dev["Address"])] = time.time()  # heard it advertising just now
         if iface == DEVICE and "Connected" in changed and bool(before.get("Connected")) != bool(changed["Connected"]):
             name = str(dev.get("Alias") or dev.get("Name") or dev.get("Address") or "Device")
+            ctl = is_controller(name, dev.get("Icon"), dev.get("Class"), dev.get("Appearance"))
             self.hub.publish("bt", {"event": "connected" if changed["Connected"] else "disconnected",
-                                    "mac": str(dev.get("Address", "")), "name": name,
-                                    "controller": is_controller(name, dev.get("Icon"), dev.get("Class"),
-                                                                dev.get("Appearance"))})
+                                    "mac": str(dev.get("Address", "")), "name": name, "controller": ctl})
+            mac = str(dev.get("Address", ""))
+            if changed["Connected"] and ctl and mac and self.job.mac != mac:
+                threading.Thread(target=self._heal_input, args=(mac, 10), daemon=True).start()
         elif iface == ADAPTER and "Discovering" in changed:
             self.hub.publish("bt", {"event": "scan", "scanning": bool(changed["Discovering"])})
         elif iface in (DEVICE, "org.bluez.Battery1"):
@@ -520,6 +529,29 @@ class BlueZ:
                 self.log(f"bluetooth: autopair: {e!r}")
                 time.sleep(5)
 
+    def _heal_input(self, mac, wait=10, force=False):
+        """A controller can connect while its kernel driver fails to start (the
+        DualSense's feature report sometimes times out on the first connection),
+        leaving a "connected" controller that does nothing. If no gamepad shows
+        up, have the kernel probe it again. Returns True if a gamepad exists."""
+        if not (self.input and self.input.available):
+            return True
+        if self._wait(lambda: self.input.has_pad(mac), wait):
+            return True
+        if not self._dev(mac).get("Connected"):
+            return False
+        if not force and time.time() - self.healing.get(mac, 0) < 60:
+            return False
+        self.healing[mac] = time.time()
+        self.log(f"bluetooth: {mac} connected without a gamepad device; asking the kernel to try again")
+        try:
+            subprocess.run(["sudo", "-n", PRIV, "hid-reprobe"], capture_output=True, timeout=15)
+        except Exception as e:
+            self.log(f"bluetooth: hid-reprobe: {e!r}")
+        ok = self._wait(lambda: self.input.has_pad(mac), 10)
+        self.log(f"bluetooth: {mac} " + ("is working now" if ok else "still has no gamepad device"))
+        return ok
+
     def _wait(self, fn, seconds, every=0.25):
         end = time.time() + seconds
         while time.time() < end:
@@ -586,7 +618,7 @@ class BlueZ:
             name = str(d.get("Alias") or job.name)
             if self.input and self.input.available and is_controller(name, d.get("Icon"), d.get("Class")):
                 self._step(job, "Waiting for the controller to respond")
-                if not self._wait(lambda: self.input.has_pad(mac), 8):
+                if not self._heal_input(mac, 8, force=True):
                     raise RuntimeError("Connected, but the controller isn't responding. Turn it off, "
                                        "then choose Pair again.")
             job.name = name

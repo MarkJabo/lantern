@@ -134,6 +134,15 @@ case "${1:-}" in
   poweroff)
     systemctl poweroff
     ;;
+  hid-reprobe)
+    # A controller can connect while its kernel driver fails to start (seen
+    # with the DualSense: a feature report times out on the first connection).
+    # Ask the kernel to probe any HID device that has no driver again.
+    for dev in /sys/bus/hid/devices/*; do
+      [ -e "$dev/driver" ] && continue
+      basename "$dev" >/sys/bus/hid/drivers_probe 2>/dev/null && echo "reprobed $(basename "$dev")"
+    done
+    ;;
   update)
     if [ "${2:-}" = "--now" ]; then
       do_update
@@ -155,7 +164,7 @@ case "${1:-}" in
     echo "Update started. Progress: $LOG"
     ;;
   *)
-    echo "usage: lantern-priv desktop|launcher|shell|reboot|poweroff|update" >&2
+    echo "usage: lantern-priv desktop|launcher|shell|reboot|poweroff|update|hid-reprobe" >&2
     exit 2
     ;;
 esac
