@@ -49,11 +49,20 @@ FRIENDLY_ERRORS = {
 }
 
 
-def is_controller(name, icon=None, klass=None):
+def is_gamepad(icon=None, klass=None, appearance=None):
+    """Strict test, used for automatic pairing: only what the device itself
+    declares counts, never its name."""
     if icon == "input-gaming":
         return True
-    if klass is not None and (klass >> 8) & 0x1F == 0x05 and (klass >> 2) & 0x0F in (1, 2):
-        return True  # peripheral, joystick / gamepad minor class
+    if klass is not None and (int(klass) >> 8) & 0x1F == 0x05 and (int(klass) >> 2) & 0x0F in (1, 2):
+        return True  # Class of Device: major Peripheral, minor joystick / gamepad (e.g. 0x002508)
+    return appearance is not None and int(appearance) in (0x03C3, 0x03C4)  # BLE: joystick / gamepad
+
+
+def is_controller(name, icon=None, klass=None, appearance=None):
+    """Looser test for labelling the device list."""
+    if is_gamepad(icon, klass, appearance):
+        return True
     return any(h in (name or "").lower() for h in CONTROLLER_HINTS)
 
 
@@ -75,10 +84,11 @@ class PairJob:
         self.step = ""
         self.message = ""
         self.started = 0
+        self.auto = False       # started by automatic pairing, not by the user
 
     def as_dict(self):
         return {"mac": self.mac, "name": self.name, "state": self.state, "step": self.step,
-                "message": self.message}
+                "message": self.message, "auto": self.auto}
 
 
 # ====================================================================== D-Bus
@@ -158,6 +168,14 @@ class BlueZ:
         self.pairing_path = None
         self.job = PairJob()
         self.job_lock = threading.Lock()
+        # Automatic pairing (see autopair_loop)
+        self.policy = None          # () -> (allowed: bool, mode: "auto" | "offer")
+        self.seen = {}              # mac -> last time it was heard while discovering
+        self.fails = {}             # mac -> consecutive failed automatic pairings
+        self.offered = {}           # mac -> time we last offered it to the user
+        self.declined = {}          # mac -> time the user said "not now"
+        self.user_scan_until = 0
+        self.bg_mode = None
 
     # ------------------------------------------------------------ setup
     def start(self):
@@ -184,6 +202,7 @@ class BlueZ:
         threading.Thread(target=self.loop.run, daemon=True, name="bluez-loop").start()
         self.ok = True
         GLib.idle_add(self._bootstrap)
+        threading.Thread(target=self.autopair_loop, daemon=True, name="bt-autopair").start()
         return True
 
     def _bootstrap(self):
@@ -238,7 +257,10 @@ class BlueZ:
             for i, props in ifaces.items():
                 entry[str(i)] = dict(props)
         if DEVICE in ifaces:
-            self.hub.publish("bt", {"event": "found", "mac": str(ifaces[DEVICE].get("Address", ""))})
+            mac = str(ifaces[DEVICE].get("Address", ""))
+            if self.scanning() and "RSSI" in ifaces[DEVICE]:
+                self.seen[mac] = time.time()
+            self.hub.publish("bt", {"event": "found", "mac": mac})
 
     def _on_removed(self, path, ifaces):
         with self.lock:
@@ -260,11 +282,14 @@ class BlueZ:
             for k in invalidated:
                 entry.pop(str(k), None)
             dev = dict(self.objects.get(path, {}).get(DEVICE, {}))
+        if iface == DEVICE and "RSSI" in changed and dev.get("Address"):
+            self.seen[str(dev["Address"])] = time.time()  # heard it advertising just now
         if iface == DEVICE and "Connected" in changed and bool(before.get("Connected")) != bool(changed["Connected"]):
             name = str(dev.get("Alias") or dev.get("Name") or dev.get("Address") or "Device")
             self.hub.publish("bt", {"event": "connected" if changed["Connected"] else "disconnected",
                                     "mac": str(dev.get("Address", "")), "name": name,
-                                    "controller": is_controller(name, dev.get("Icon"), dev.get("Class"))})
+                                    "controller": is_controller(name, dev.get("Icon"), dev.get("Class"),
+                                                                dev.get("Appearance"))})
         elif iface == ADAPTER and "Discovering" in changed:
             self.hub.publish("bt", {"event": "scan", "scanning": bool(changed["Discovering"])})
         elif iface in (DEVICE, "org.bluez.Battery1"):
@@ -335,7 +360,7 @@ class BlueZ:
                 continue
             name = str(d.get("Alias") or name)
             mac = str(d.get("Address", ""))
-            ctl = is_controller(name, d.get("Icon"), d.get("Class"))
+            ctl = is_controller(name, d.get("Icon"), d.get("Class"), d.get("Appearance"))
             out.append({"mac": mac, "name": name, "paired": bool(d.get("Paired") or d.get("Bonded")),
                         "trusted": bool(d.get("Trusted")), "connected": bool(d.get("Connected")),
                         "controller": ctl, "battery": int(bat["Percentage"]) if "Percentage" in bat else None,
@@ -343,9 +368,11 @@ class BlueZ:
         out.sort(key=lambda d: (not d["connected"], not d["paired"], not d["controller"], d["name"].lower()))
         return out
 
-    def start_scan(self, seconds=30):
+    def start_scan(self, seconds=30, background=False):
         if not self.adapter:
             raise RuntimeError(self.error or "No Bluetooth adapter")
+        if not background:
+            self.user_scan_until = time.time() + seconds
         self.scan_until = max(self.scan_until, time.time() + seconds)
         if not self.scanning():
             try:
@@ -402,7 +429,16 @@ class BlueZ:
     def pair_status(self):
         return self.job.as_dict()
 
-    def start_pair(self, mac):
+    def has_paired_controller(self):
+        with self.lock:
+            devs = [dict(ifs[DEVICE]) for ifs in self.objects.values() if DEVICE in ifs]
+        return any(d.get("Paired") and is_controller(str(d.get("Name", "")), d.get("Icon"), d.get("Class"),
+                                                     d.get("Appearance")) for d in devs)
+
+    def decline_offer(self, mac):
+        self.declined[mac] = time.time()
+
+    def start_pair(self, mac, auto=False):
         if not MAC_RE.fullmatch(mac or ""):
             raise ValueError("Bad address")
         if not self.adapter:
@@ -415,12 +451,74 @@ class BlueZ:
             name = str(self._dev(mac).get("Alias") or mac)
             self.job = PairJob()
             self.job.mac, self.job.name, self.job.state, self.job.started = mac, name, "running", time.time()
+            self.job.auto = auto
+        self.offered.pop(mac, None)
         threading.Thread(target=self._pair_worker, args=(self.job,), daemon=True).start()
         return self.job.as_dict()
 
     def _step(self, job, text):
         job.step = text
         self.hub.publish("btpair", job.as_dict())
+        if job.auto:
+            self.hub.publish("autopair", {"state": "connecting", "mac": job.mac, "name": job.name, "step": text})
+
+    # ------------------------------------------------------------ automatic pairing
+    def _candidates(self):
+        """Unpaired gamepads heard advertising in the last 15 s, i.e. in pairing mode."""
+        now = time.time()
+        out = []
+        with self.lock:
+            items = [dict(ifs[DEVICE]) for ifs in self.objects.values() if DEVICE in ifs]
+        for d in items:
+            mac = str(d.get("Address", ""))
+            if not mac or d.get("Paired") or d.get("Bonded") or now - self.seen.get(mac, 0) > 15:
+                continue
+            if is_gamepad(d.get("Icon"), d.get("Class"), d.get("Appearance")):
+                out.append((mac, str(d.get("Alias") or d.get("Name") or "Controller")))
+        return out
+
+    def autopair_loop(self):
+        """Low-duty background discovery, so a controller in pairing mode is
+        noticed without anyone pressing Scan.
+
+        mode "auto"  (nothing connected): scan 10 s of every 25 s and pair the
+                     first gamepad found, like a console does.
+        mode "offer" (a controller or keyboard is connected): scan 8 s of every
+                     60 s and only offer the new gamepad; the user decides.
+        The policy hook turns this off during streams (inquiry scans add input
+        lag to connected controllers) and while asleep (unless no controller
+        has ever been paired)."""
+        next_scan = 0
+        while True:
+            time.sleep(1)
+            try:
+                if not self.adapter or self.job.state == "running" or not self.policy:
+                    continue
+                allowed, mode = self.policy()
+                self.bg_mode = mode if allowed else None
+                now = time.time()
+                user_scanning = now < self.user_scan_until
+                if not allowed:
+                    if self.scanning() and not user_scanning:
+                        self.stop_scan()
+                    continue
+                if now >= next_scan and not self.scanning():
+                    dur, period = (10, 25) if mode == "auto" else (8, 60)
+                    self.start_scan(dur, background=True)
+                    next_scan = now + period
+                for mac, name in self._candidates():
+                    if mode == "auto" and self.fails.get(mac, 0) < 3:
+                        self.log(f"bluetooth: auto-pairing {name}")
+                        self.hub.publish("autopair", {"state": "found", "mac": mac, "name": name})
+                        self.start_pair(mac, auto=True)
+                        break
+                    if mode == "offer" and now - self.offered.get(mac, 0) > 120 \
+                            and now - self.declined.get(mac, 0) > 600:
+                        self.offered[mac] = now
+                        self.hub.publish("pairoffer", {"mac": mac, "name": name})
+            except Exception as e:
+                self.log(f"bluetooth: autopair: {e!r}")
+                time.sleep(5)
 
     def _wait(self, fn, seconds, every=0.25):
         end = time.time() + seconds
@@ -445,7 +543,7 @@ class BlueZ:
                 self._wait(lambda: not self._dev(mac), 5)
             # 2. Make sure bluez can see it (it must be in pairing mode).
             if not self._dev(mac):
-                self._step(job, f"Looking for {job.name}. Keep it in pairing mode")
+                self._step(job, f"Looking for {job.name}. Keep it in pairing mode.")
                 self.start_scan(30)
                 if not self._wait(lambda: bool(self._dev(mac)), 25):
                     raise RuntimeError("Couldn't find the controller. Put it in pairing mode, then try again.")
@@ -461,7 +559,7 @@ class BlueZ:
                 if "AlreadyExists" not in (e.get_dbus_name() or ""):
                     raise RuntimeError(friendly(e))
             # 4. Trust, so it can reconnect by itself whenever it's turned on.
-            self._step(job, "Trusting")
+            self._step(job, "Remembering the controller")
             self._set(path, DEVICE, "Trusted", dbus.Boolean(True))
             # 5. Connect (controllers often connect on their own right after pairing).
             self._step(job, "Connecting")
@@ -489,16 +587,25 @@ class BlueZ:
             if self.input and self.input.available and is_controller(name, d.get("Icon"), d.get("Class")):
                 self._step(job, "Waiting for the controller to respond")
                 if not self._wait(lambda: self.input.has_pad(mac), 8):
-                    raise RuntimeError("Connected, but the controller isn't sending input (the Linux driver "
-                                       "didn't start). Turn it off, then pair again.")
+                    raise RuntimeError("Connected, but the controller isn't responding. Turn it off, "
+                                       "then choose Pair again.")
             job.name = name
             job.state, job.step, job.message = "paired", "Done", f"{name} is paired"
+            self.fails.pop(mac, None)
         except Exception as e:
             job.state, job.message = "failed", friendly(e) if not isinstance(e, RuntimeError) else str(e)
             self.log(f"bluetooth: pairing {mac} failed: {job.message}")
+            if job.auto:
+                self.fails[mac] = self.fails.get(mac, 0) + 1
+                if self.fails[mac] >= 3:
+                    job.message += " Lantern won't try this one again on its own. Pair it from Controllers."
         finally:
             self.pairing_path = None
+            self.seen.pop(mac, None)
             self.hub.publish("btpair", job.as_dict())
+            if job.auto:
+                self.hub.publish("autopair", {"state": "ready" if job.state == "paired" else "failed",
+                                              "mac": mac, "name": job.name, "message": job.message})
             self.hub.publish("bt", {"event": "changed"})
 
 
@@ -566,7 +673,17 @@ class BluetoothCtl:
     def pair_status(self):
         return self.job.as_dict()
 
-    def start_pair(self, mac):
+    policy = None
+    bg_mode = None
+    user_scan_until = 0
+
+    def has_paired_controller(self):
+        return any(d["paired"] and d["controller"] for d in self.devices())
+
+    def decline_offer(self, mac):
+        pass
+
+    def start_pair(self, mac, auto=False):
         if not MAC_RE.fullmatch(mac or ""):
             raise ValueError("Bad address")
         self.job = PairJob()
@@ -640,7 +757,40 @@ class MockBT:
     def pair_status(self):
         return self.job.as_dict()
 
-    def start_pair(self, mac):
+    policy = None
+    bg_mode = None
+    user_scan_until = 0
+
+    def has_paired_controller(self):
+        return any(d["paired"] and d["controller"] for d in self.devs)
+
+    def decline_offer(self, mac):
+        pass
+
+    def simulate(self, what):
+        """Dev helper for the UI (LANTERN_MOCK=1): fake an automatic pairing or an offer."""
+        if what == "offer":
+            self.hub.publish("pairoffer", {"mac": "AA:BB:CC:00:11:55", "name": "Xbox Wireless Controller"})
+            return
+        mac, name = "AA:BB:CC:00:11:66", "DualSense Wireless Controller"
+
+        def go():
+            self.hub.publish("autopair", {"state": "found", "mac": mac, "name": name})
+            time.sleep(1.5)
+            for st in ("Pairing", "Connecting"):
+                self.hub.publish("autopair", {"state": "connecting", "mac": mac, "name": name, "step": st})
+                time.sleep(1.2)
+            if what == "fail":
+                self.hub.publish("autopair", {"state": "failed", "mac": mac, "name": name,
+                                              "message": "The controller refused to pair. Put it back in pairing mode and try again."})
+            else:
+                self.devs.append({"mac": mac, "name": name, "paired": True, "trusted": True, "connected": True,
+                                  "controller": True, "battery": 60, "input": True})
+                self.hub.publish("autopair", {"state": "ready", "mac": mac, "name": name})
+                self.hub.publish("bt", {"event": "changed"})
+        threading.Thread(target=go, daemon=True).start()
+
+    def start_pair(self, mac, auto=False):
         self.job = PairJob()
         self.job.mac, self.job.name, self.job.state = mac, "Wireless Controller", "running"
 
