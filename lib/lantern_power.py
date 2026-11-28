@@ -179,8 +179,12 @@ class Power:
             self.last_input = time.time()
             # Controller presses are handled (and swallowed) in gate(); the
             # keyboard and TV remote reach the UI directly, so wake here.
+            # The TV's own remote never switches the input: its keys only reach
+            # Lantern when the TV is already showing it, and turning the TV on
+            # with its remote mustn't pull it away from whatever someone wants.
             if kind in ("keyboard", "remote") and self.state != "awake":
-                self.wake(f"{kind} input")
+                self.wake(f"{kind} input" + (f": {button}" if button else ""),
+                          switch_input=kind == "keyboard" and self.state == "asleep")
 
     def controller_connected(self, name=""):
         with self.lock:

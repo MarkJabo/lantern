@@ -438,8 +438,15 @@ else
   run_step "Installing Lantern files" install_lantern
   echo "Restarting Lantern" >&3
   as_root systemctl restart lantern-api
-  # Only bring the launcher back if it was showing (not if you're on the desktop).
-  as_root systemctl try-restart lantern-session
+  # Only bring the launcher back if it was showing (not if you're on the
+  # desktop), and never in the middle of a game: then the new launcher simply
+  # loads when the game ends.
+  USER_HOME="$(getent passwd "$USER_NAME" | cut -d: -f6)"
+  if [ "$(cat "$USER_HOME/.local/state/lantern/mode" 2>/dev/null)" = stream ]; then
+    echo "A game is running; the launcher updates when it ends" >&3
+  else
+    as_root systemctl try-restart lantern-session
+  fi
   echo "${amber}●${off} ${bold}Updated to $(cat "$SRC/VERSION")${COMMIT:+ (${COMMIT:0:7})}.${off}"
   exit 0
 fi

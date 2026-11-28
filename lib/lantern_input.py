@@ -302,7 +302,11 @@ class InputBridge:
             if ev.value:
                 if d.kind == "pad":
                     self.last_family = d.family
-                self._activity(d.kind, b)
+                name = b
+                if not name and d.kind == "remote":
+                    key = E.KEY.get(ev.code, ev.code)
+                    name = key[0] if isinstance(key, list) else str(key)
+                self._activity(d.kind, name)
             if not b:
                 return False
             key = ("key", b)

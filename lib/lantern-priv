@@ -43,7 +43,12 @@ healthy() {
       systemctl is-active --quiet lantern-session || { REASON="the launcher didn't start"; continue; }
       # With the TV off (automatic updates run while Lantern sleeps) there's
       # no screen and no kiosk to wait for; the API answering is enough.
+      # Same during a game: the launcher isn't on screen, so don't wait for it.
+      local on_screen=0
       if grep -qx connected /sys/class/drm/card*-HDMI-A-*/status 2>/dev/null; then
+        case "$body" in *'"mode": "launcher"'*) on_screen=1 ;; esac
+      fi
+      if [ "$on_screen" = 1 ]; then
         case "$body" in *'"ui_connected": true'*) ;; *) REASON="the launcher screen didn't load"; continue ;; esac
       fi
     fi
