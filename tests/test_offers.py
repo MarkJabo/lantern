@@ -33,7 +33,9 @@ class OfferCandidate(unittest.TestCase):
     NOW = 1000.0
 
     def steady(self):
-        return heard([self.NOW - 4, self.NOW - 2, self.NOW])  # advertising for 4 s
+        # What BlueZ really reports for a controller in pairing mode over classic
+        # Bluetooth: one sighting per inquiry cycle (~10 s apart), or once per scan.
+        return heard([self.NOW - 10, self.NOW])
 
     def test_new_gamepad_in_pairing_mode_is_offered(self):
         self.assertTrue(offer_candidate(dualsense(), self.steady(), self.NOW, {}))
@@ -55,9 +57,15 @@ class OfferCandidate(unittest.TestCase):
         self.assertFalse(offer_candidate(dualsense(), heard([self.NOW]), self.NOW, {}))
         self.assertFalse(offer_candidate(dualsense(), heard([self.NOW - 0.5, self.NOW]), self.NOW, {}))
 
+    def test_seen_in_consecutive_background_scans(self):
+        # 8 s scans every 24 s: one sighting per scan must still add up.
+        self.assertTrue(offer_candidate(dualsense(), heard([self.NOW - 24, self.NOW]), self.NOW, {}))
+
     def test_stale_sighting_is_not_pairing_mode(self):
-        old = heard([self.NOW - 60, self.NOW - 55])
+        old = heard([self.NOW - 120, self.NOW - 100])
         self.assertFalse(offer_candidate(dualsense(), old, self.NOW, {}))
+        # Two sightings too far apart don't add up either.
+        self.assertFalse(offer_candidate(dualsense(), heard([self.NOW - 60, self.NOW]), self.NOW, {}))
 
     def test_non_gamepads_are_never_offered(self):
         phone = {"Address": MAC, "Name": "Wireless Controller Phone", "Class": 0x5a020c, "Icon": "phone"}

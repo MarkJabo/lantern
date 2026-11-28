@@ -62,8 +62,11 @@ def is_gamepad(icon=None, klass=None, appearance=None):
 
 
 RECENTLY_PAIRED = 600   # s: a controller we knew this recently is reconnecting, not asking to pair
-PAIRING_MODE_MIN = 2    # s: heard for at least this long (2+ times) = really in pairing mode
-SEEN_WINDOW = 15        # s: ... and heard within this long
+PAIRING_MODE_MIN = 2    # s: heard twice, at least this far apart = really in pairing mode
+SEEN_WINDOW = 45        # s: ... the second time within this long of the last. Over classic
+                        # Bluetooth, BlueZ reports a device once per inquiry cycle (~10 s),
+                        # so a short scan sees it once; the next scan (or a brief extension
+                        # of this one, see autopair_loop) confirms it.
 
 
 def note_seen(seen, mac, now):
@@ -246,6 +249,7 @@ class BlueZ:
         self.user_scan_until = 0
         self.bg_mode = None
         self.healing = {}           # mac -> last self-heal attempt
+        self.confirming = {}        # mac -> when we last extended a scan to confirm it
 
     # ------------------------------------------------------------ setup
     def start(self):
@@ -550,6 +554,18 @@ class BlueZ:
             self.hub.publish("autopair", {"state": "connecting", "mac": job.mac, "name": job.name, "step": text})
 
     # ------------------------------------------------------------ automatic pairing
+    def _first_sightings(self, now):
+        """Unpaired gamepads heard exactly once, just now."""
+        with self.lock:
+            items = [dict(ifs[DEVICE]) for ifs in self.objects.values() if DEVICE in ifs]
+        out = []
+        for d in items:
+            mac = str(d.get("Address", ""))
+            s = self.seen.get(mac)
+            if s and s[2] == 1 and now - s[1] < 10 and not any(d.get(k) for k in ("Paired", "Bonded", "Trusted", "Connected"))                     and is_gamepad(d.get("Icon"), d.get("Class"), d.get("Appearance")):
+                out.append(mac)
+        return out
+
     def _candidates(self):
         """Gamepads genuinely in pairing mode right now (see offer_candidate)."""
         now = time.time()
@@ -585,6 +601,12 @@ class BlueZ:
                     if now - last_scan >= period and not self.scanning():
                         self.start_scan(dur, background=True)
                         last_scan = now
+                    # A gamepad heard once: keep listening one more inquiry cycle to
+                    # confirm it's in pairing mode, instead of waiting for the next scan.
+                    for mac in self._first_sightings(now):
+                        if now - self.confirming.get(mac, 0) > 60:
+                            self.confirming[mac] = now
+                            self.start_scan(12, background=True)
                 for mac, name in self._candidates():
                     if mode == "auto" and self.fails.get(mac, 0) < 3:
                         self.log(f"bluetooth: auto-pairing {name}")
