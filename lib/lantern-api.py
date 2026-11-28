@@ -39,7 +39,9 @@ from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lantern_events import hub  # noqa: E402
 import lantern_bt  # noqa: E402
+import lantern_cec  # noqa: E402
 import lantern_input  # noqa: E402
+import lantern_power  # noqa: E402
 
 PORT = int(os.environ.get("LANTERN_PORT", "8737"))
 MOCK = os.environ.get("LANTERN_MOCK") == "1"
@@ -51,6 +53,9 @@ UI_DIR = Path(os.environ.get("LANTERN_UI", APP_DIR / "ui"))
 HOSTS_FILE = CONF_DIR / "hosts.json"
 FORGOTTEN_FILE = CONF_DIR / "forgotten.json"   # hosts the user removed; don't re-import them
 SETTINGS_FILE = CONF_DIR / "settings.json"
+PROFILES_FILE = CONF_DIR / "profiles.json"      # per-game stream overrides
+STATE_FILE = CONF_DIR / "state.json"            # onboarding progress, selected host
+UPDATE_TRIED_FILE = STATE_DIR / "update-tried.json"
 INTENT_KIND = STATE_DIR / "intent.kind"
 INTENT_ARGV = STATE_DIR / "intent.argv"
 MOONLIGHT = os.environ.get("LANTERN_MOONLIGHT", "moonlight-qt")
@@ -79,43 +84,54 @@ SETTINGS_SCHEMA = [
     # group, key, label, type, options/range, default, flag builder
     {"group": "Video", "key": "resolution", "label": "Resolution", "type": "choice",
      "options": ["1280x720", "1920x1080", "2560x1440", "3840x2160"], "default": "1920x1080",
-     "flag": "--resolution", "hint": "Match your TV for the sharpest image. 4K needs a fast host and a wired network."},
+     "flag": "--resolution", "hint": "Match your TV for the sharpest picture. 4K needs a fast PC and a network cable."},
     {"group": "Video", "key": "fps", "label": "Frame rate", "type": "choice",
      "options": ["30", "60", "90", "120"], "default": "60", "flag": "--fps",
      "hint": "60 is right for most TVs. Only pick 120 if your TV supports it at this resolution."},
     {"group": "Video", "key": "bitrate", "label": "Bitrate (Mbps)", "type": "range",
      "min": 5, "max": 150, "step": 5, "default": 30, "flag": "--bitrate", "scale": 1000,
-     "hint": "Higher is sharper. On Ethernet, 30-50 at 1080p and 60-80 at 4K are good starting points. Lower it over Tailscale."},
+     "hint": "Higher is sharper. With a network cable, try 30–50 at 1080p and 60–80 at 4K. Use less over Tailscale."},
     {"group": "Video", "key": "codec", "label": "Video codec", "type": "choice",
      "options": ["auto", "HEVC", "H.264", "AV1"], "default": "HEVC", "flag": "--video-codec",
-     "hint": "HEVC is the one the Pi 5 decodes in hardware. Keep it on HEVC unless something breaks."},
+     "hint": "The Pi 5 decodes HEVC in hardware. Leave it on HEVC unless something goes wrong."},
     {"group": "Video", "key": "decoder", "label": "Video decoder", "type": "choice",
      "options": ["auto", "hardware", "software"], "default": "auto", "flag": "--video-decoder"},
     {"group": "Video", "key": "vsync", "label": "V-Sync", "type": "bool", "default": True,
-     "flag": "--vsync", "noflag": "--no-vsync", "hint": "Prevents tearing. Turning it off can shave a few ms of latency."},
+     "flag": "--vsync", "noflag": "--no-vsync", "hint": "Stops tearing. Turning it off can save a few milliseconds of lag."},
     {"group": "Video", "key": "frame_pacing", "label": "Frame pacing", "type": "bool", "default": False,
      "flag": "--frame-pacing", "noflag": "--no-frame-pacing", "hint": "Smoother motion at the cost of a little latency."},
     {"group": "Video", "key": "hdr", "label": "HDR", "type": "bool", "default": False,
      "flag": "--hdr", "noflag": "--no-hdr"},
     {"group": "Audio", "key": "audio", "label": "Audio channels", "type": "choice",
      "options": ["stereo", "5.1-surround", "7.1-surround"], "default": "stereo", "flag": "--audio-config"},
-    {"group": "Audio", "key": "audio_on_host", "label": "Play audio on host PC too", "type": "bool",
+    {"group": "Audio", "key": "audio_on_host", "label": "Also play sound on the PC", "type": "bool",
      "default": False, "flag": "--audio-on-host", "noflag": "--no-audio-on-host"},
     {"group": "Input", "key": "multi_controller", "label": "Multiple controllers", "type": "bool",
      "default": True, "flag": "--multi-controller", "noflag": "--no-multi-controller",
-     "hint": "Each controller becomes its own player on the host."},
+     "hint": "Each controller is its own player in the game."},
     {"group": "Input", "key": "swap_buttons", "label": "Swap A/B and X/Y", "type": "bool",
      "default": False, "flag": "--swap-gamepad-buttons", "noflag": "--no-swap-gamepad-buttons",
      "hint": "For Nintendo-style layouts."},
-    {"group": "Input", "key": "background_gamepad", "label": "Controller works in background", "type": "bool",
+    {"group": "Input", "key": "background_gamepad", "label": "Controller works in the background", "type": "bool",
      "default": False, "flag": "--background-gamepad", "noflag": "--no-background-gamepad"},
-    {"group": "Host", "key": "game_optimization", "label": "Optimize game settings on host", "type": "bool",
+    {"group": "PC", "key": "game_optimization", "label": "Let the PC adjust game settings", "type": "bool",
      "default": True, "flag": "--game-optimization", "noflag": "--no-game-optimization"},
-    {"group": "Host", "key": "quit_after", "label": "Quit app on host when stream ends", "type": "bool",
+    {"group": "PC", "key": "quit_after", "label": "Close the game on the PC when you leave", "type": "bool",
      "default": False, "flag": "--quit-after", "noflag": "--no-quit-after"},
-    {"group": "Interface", "key": "overlay", "label": "Performance overlay", "type": "bool",
+    {"group": "On screen", "key": "overlay", "label": "Performance overlay", "type": "bool",
      "default": False, "flag": "--performance-overlay", "noflag": "--no-performance-overlay",
-     "hint": "Shows latency and dropped frames. Toggle mid-stream with Ctrl+Alt+Shift+S."},
+     "hint": "Shows lag and dropped frames during a game. Turn it on or off mid-game with Ctrl+Alt+Shift+S."},
+    # Lantern's own settings (no Moonlight flag)
+    {"group": "Screen and power", "key": "screensaver", "label": "Screensaver", "type": "choice",
+     "options": ["off", "2", "5", "10"], "default": "5", "unit": "min",
+     "hint": "Fades the home screen into soft, slowly moving light when nobody's using it. Never during a game."},
+    {"group": "Screen and power", "key": "sleep_after", "label": "Sleep when idle", "type": "choice",
+     "options": ["off", "10", "20", "30", "60"], "default": "20", "unit": "min",
+     "hint": "Turns the TV off and dims Lantern when nobody's used it for a while. Never during a game. Press any button to wake it."},
+    {"group": "Screen and power", "key": "cec", "label": "Control the TV (HDMI-CEC)", "type": "bool", "default": True,
+     "hint": "Turns the TV on and switches to Lantern when you pick up a controller, and turns it off when Lantern sleeps."},
+    {"group": "Updates", "key": "auto_update", "label": "Automatic updates", "type": "bool", "default": True,
+     "hint": "Installs Lantern updates while it's asleep. Never while you're using it."},
 ]
 
 
@@ -135,6 +151,70 @@ def write_json(path, data):
 def load_settings():
     saved = read_json(SETTINGS_FILE, {})
     return {s["key"]: saved.get(s["key"], s["default"]) for s in SETTINGS_SCHEMA}
+
+
+def clean_setting(s, v):
+    """Validate one value against its schema entry. Returns (ok, value)."""
+    if s["type"] == "bool":
+        return True, bool(v)
+    if s["type"] == "range":
+        try:
+            return True, max(s["min"], min(s["max"], int(v)))
+        except (TypeError, ValueError):
+            return False, None
+    if s["type"] == "choice":
+        return (str(v) in s["options"]), str(v)
+    return False, None
+
+
+def load_state():
+    return read_json(STATE_FILE, {})
+
+
+def save_state(**kw):
+    st = load_state()
+    st.update(kw)
+    write_json(STATE_FILE, st)
+    return st
+
+
+# ---------------------------------------------------------------- per-game profiles
+# Overrides for resolution / fps / bitrate / HDR, per host and game. They live
+# in ~/.config/lantern/profiles.json on the Pi only.
+PROFILE_KEYS = ("resolution", "fps", "bitrate", "hdr")
+
+
+def _profile_host_key(address):
+    for h in load_hosts():
+        if h["address"] == address:
+            return h.get("uuid") or address
+    return address
+
+
+def get_profiles(address):
+    return read_json(PROFILES_FILE, {}).get(_profile_host_key(address), {})
+
+
+def set_profile(address, app, values):
+    schema = {s["key"]: s for s in SETTINGS_SCHEMA}
+    clean = {}
+    for k in PROFILE_KEYS:
+        v = (values or {}).get(k)
+        if v is None or v == "default":
+            continue
+        ok, v = clean_setting(schema[k], v)
+        if ok:
+            clean[k] = v
+    allp = read_json(PROFILES_FILE, {})
+    host = allp.setdefault(_profile_host_key(address), {})
+    if clean:
+        host[app[:200]] = clean
+    else:
+        host.pop(app, None)
+    if not host:
+        allp.pop(_profile_host_key(address), None)
+    write_json(PROFILES_FILE, allp)
+    return clean
 
 
 def run(cmd, timeout=15, env_extra=None, input_text=None):
@@ -180,6 +260,8 @@ def stream_flags(settings):
     safe_core = {"--resolution", "--fps", "--bitrate"}
     flags = []
     for s in SETTINGS_SCHEMA:
+        if not s.get("flag"):
+            continue  # a Lantern setting, not a Moonlight one
         v = settings.get(s["key"], s["default"])
         if s["type"] == "bool":
             f = s["flag"] if v else s.get("noflag")
@@ -255,7 +337,10 @@ def moonlight_conf():
     out = []
     for _, h in sorted(hosts.items()):
         srv = qsettings_value(h.get("srvcert", ""))
+        raw_mac = qsettings_value(h.get("mac", "")).encode("latin-1", "replace")
+        mac = ":".join(f"{b:02x}" for b in raw_mac) if len(raw_mac) == 6 else ""
         out.append({"uuid": qsettings_value(h.get("uuid", "")), "name": qsettings_value(h.get("hostname", "")),
+                    "mac": mac if mac and mac != "00:00:00:00:00:00" else "",
                     "manual": qsettings_value(h.get("manualaddress", "")),
                     "local": qsettings_value(h.get("localaddress", "")),
                     "remote": qsettings_value(h.get("remoteaddress", "")),
@@ -337,8 +422,15 @@ def is_paired(address, timeout=2.0):
         return False
     if m and m.group(1) != "200":
         return None
+    # Hosts only reveal their MAC (for Wake-on-LAN) to paired clients, over HTTPS.
+    mac = re.search(r"<mac>([0-9A-Fa-f:]{17})</mac>", xml)
+    if mac and mac.group(1) != "00:00:00:00:00:00":
+        HOST_MACS[address] = mac.group(1).lower()
     ps = re.search(r"<PairStatus>(\d)</PairStatus>", xml)
     return ps.group(1) == "1" if ps else True
+
+
+HOST_MACS = {}  # address -> MAC learned from the host itself
 
 
 def tcp_open(address, port, timeout=1.0):
@@ -490,6 +582,10 @@ class HostStatus(threading.Thread):
                         if r.get("uuid") and not h.get("uuid"):
                             h["uuid"] = r["uuid"]
                             renamed = True
+                        mac = HOST_MACS.get(h["address"])
+                        if mac and h.get("mac") != mac:
+                            h["mac"] = mac  # for Wake-on-LAN later
+                            renamed = True
                     if renamed:
                         save_hosts(fresh)
                         changed = True
@@ -498,7 +594,8 @@ class HostStatus(threading.Thread):
                     hub.publish("hosts", {"hosts": hosts_with_status()})
             except Exception as e:
                 log(f"host status: {e}")
-            self.wake.wait(self.INTERVAL)
+            # Asleep: check rarely. Nobody's looking, and it keeps the network quiet.
+            self.wake.wait(60 if POWER.state == "asleep" else self.INTERVAL)
             self.wake.clear()
 
 
@@ -921,6 +1018,119 @@ def start_update():
     return True, "started"
 
 
+# ---------------------------------------------------------------- Wake-on-LAN
+
+def is_tailscale_ip(address):
+    try:
+        return ipaddress.ip_address(address) in ipaddress.ip_network("100.64.0.0/10")
+    except ValueError:
+        return False
+
+
+def host_mac(address):
+    for h in load_hosts():
+        if h["address"] == address and h.get("mac"):
+            return h["mac"]
+    if address in HOST_MACS:
+        return HOST_MACS[address]
+    try:
+        for mh in moonlight_conf()["hosts"]:
+            if address in (mh["manual"], mh["local"]) and mh.get("mac"):
+                return mh["mac"]
+    except Exception:
+        pass
+    return None
+
+
+def wake_on_lan(address):
+    """Send a magic packet for a host. Returns (ok, message)."""
+    if is_tailscale_ip(address):
+        return False, "Wake-on-LAN only works when the PC is on the same home network as Lantern."
+    mac = host_mac(address)
+    if not mac:
+        return False, ("Lantern doesn't know this PC's network card yet. Turn the PC on once while Lantern "
+                       "is running, and it will remember.")
+    if MOCK:
+        return True, "Wake-up signal sent"
+    packet = b"\xff" * 6 + bytes.fromhex(mac.replace(":", "")) * 16
+    targets = {"255.255.255.255"}
+    for net, _ in local_networks():
+        targets.add(str(net.broadcast_address))
+    sent = 0
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        for t in targets:
+            try:
+                sock.sendto(packet, (t, 9))
+                sent += 1
+            except OSError:
+                pass
+    log(f"wake-on-lan: {address} ({mac}) via {', '.join(sorted(targets))}")
+    return sent > 0, "Wake-up signal sent" if sent else "Couldn't send the wake-up signal"
+
+
+def selected_host():
+    hosts = load_hosts()
+    sel = load_state().get("selected_host")
+    return next((h for h in hosts if h["address"] == sel), hosts[0] if hosts else None)
+
+
+def wake_selected_host():
+    h = selected_host()
+    if not h:
+        return
+    st = STATUS.get(h["address"])
+    if st and not st.get("online") and not is_tailscale_ip(h["address"]):
+        wake_on_lan(h["address"])
+
+
+# ---------------------------------------------------------------- update checks
+UPDATE = {"available": False, "latest": None, "checked": 0}
+
+
+def check_updates(force=False):
+    ver, commit = installed_version()
+    latest = latest_version(force=force)
+    avail = bool(latest.get("commit") and latest["commit"] != commit)
+    changed = avail != UPDATE["available"] or (latest.get("commit") != (UPDATE["latest"] or {}).get("commit"))
+    UPDATE.update(available=avail, latest=latest, checked=time.time())
+    if changed:
+        hub.publish("update", update_summary())
+    return UPDATE
+
+
+def update_summary():
+    ver, commit = installed_version()
+    latest = UPDATE["latest"] or {}
+    return {"available": UPDATE["available"], "version": ver, "commit": commit[:7],
+            "latest_version": latest.get("version"), "latest_commit": (latest.get("commit") or "")[:7]}
+
+
+def update_check_loop():
+    time.sleep(60)  # let boot finish first
+    while True:
+        try:
+            check_updates(force=True)
+        except Exception as e:
+            log(f"update check: {e!r}")
+        time.sleep(6 * 3600)
+
+
+def maybe_auto_update():
+    """Called by the power manager while asleep. Installs a pending update once."""
+    if not UPDATE["available"] or not load_settings().get("auto_update", True):
+        return
+    sha = (UPDATE["latest"] or {}).get("commit")
+    tried = read_json(UPDATE_TRIED_FILE, {})
+    if not sha or (tried.get("commit") == sha and time.time() - tried.get("t", 0) < 86400):
+        return  # one attempt per version per day, so a failing update can't loop
+    if update_state()["state"] == "running":
+        return
+    write_json(UPDATE_TRIED_FILE, {"commit": sha, "t": time.time()})
+    log(f"automatic update to {sha[:7]} (Lantern is asleep)")
+    start_update()
+
+
 # ---------------------------------------------------------------- session control
 
 def desktop_available():
@@ -997,6 +1207,61 @@ def start_bluetooth():
     if not BT.start():
         log(f"bluetooth: {BT.error}; falling back to bluetoothctl")
         BT = lantern_bt.BluetoothCtl(hub, INPUT, log=log)
+    BT.policy = bt_policy
+
+
+CEC = lantern_cec.CEC(log=log, mock=MOCK)
+POWER = lantern_power.Power(hub, CEC, STATE_DIR, load_settings, log=log)
+INPUT.gate = POWER.gate
+INPUT.on_activity = POWER.on_activity
+
+
+def bt_policy():
+    """When background Bluetooth discovery may run, and whether it pairs on its own."""
+    if POWER.mode != "launcher":
+        return False, None  # never during a stream: inquiry scans add controller lag
+    if POWER.state == "asleep" and BT.has_paired_controller():
+        return False, None
+    if INPUT.available:
+        someone = INPUT.someone_connected()
+    else:
+        someone = any(d["connected"] and d["controller"] for d in BT.devices())
+    return True, "offer" if someone else "auto"
+
+
+def end_stream():
+    """Stop Moonlight. The game keeps running on the PC unless "quit app on host" is on."""
+    run(["pkill", "-TERM", "-x", "moonlight-qt"], timeout=3)
+
+
+POWER.end_stream = end_stream
+POWER.wake_host = wake_selected_host
+POWER.maybe_update = maybe_auto_update
+
+_pad_count = {"n": 0}
+
+
+def _on_pads(data):
+    n = len(data.get("pads", []))
+    if n > _pad_count["n"]:
+        POWER.controller_connected(data["pads"][-1].get("name", "") if data.get("pads") else "")
+    _pad_count["n"] = n
+
+
+def _on_bt(data):
+    if data.get("event") == "connected" and data.get("controller"):
+        POWER.controller_connected(data.get("name", ""))
+
+
+hub.on("pads", _on_pads)
+hub.on("bt", _on_bt)
+
+
+def first_run():
+    st = load_state()
+    if st.get("onboarding") in ("done", "skipped"):
+        return False
+    return not load_hosts() and not BT.has_paired_controller()
 
 
 # ---------------------------------------------------------------- http
@@ -1056,9 +1321,25 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/events":
                 return self.events()
             if path == "/api/state":
+                st = load_state()
                 return self.send_json({"hosts": hosts_with_status(), "system": system_info(),
                                        "settings": load_settings(), "schema": SETTINGS_SCHEMA,
-                                       "input": INPUT.status()})
+                                       "input": INPUT.status(), "power": POWER.status(),
+                                       "cec": CEC.status(), "update": update_summary(),
+                                       "first_run": first_run(), "onboarding": st.get("onboarding"),
+                                       "selected_host": st.get("selected_host")})
+            if path == "/api/health":
+                return self.send_json({"ok": True, "commit": installed_version()[1][:7],
+                                       "ui_connected": hub.listeners() > 0, "mode": POWER.mode})
+            if path == "/api/power":
+                return self.send_json(POWER.status())
+            if path == "/api/cec":
+                if qs.get("refresh", ["0"])[0] == "1" and load_settings().get("cec", True):
+                    CEC.detect()
+                    CEC.query_power()
+                return self.send_json(CEC.status())
+            if path == "/api/profiles":
+                return self.send_json({"profiles": get_profiles(qs.get("address", [""])[0])})
             if path == "/api/apps":
                 address = qs.get("address", [""])[0]
                 try:
@@ -1081,11 +1362,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(st)
             if path == "/api/update":
                 ver, commit = installed_version()
-                latest = latest_version(force=qs.get("refresh", ["0"])[0] == "1")
-                avail = bool(latest.get("commit") and commit and latest["commit"] != commit) or \
-                    bool(latest.get("commit") and not commit)
-                return self.send_json({"version": ver, "commit": commit, "latest": latest,
-                                       "available": avail, **update_state()})
+                check_updates(force=qs.get("refresh", ["0"])[0] == "1")
+                return self.send_json({"version": ver, "commit": commit, "latest": UPDATE["latest"] or {},
+                                       "available": UPDATE["available"], **update_state()})
             return self.serve_static(path)
         except Exception as e:  # keep the UI alive no matter what
             log(f"GET {path}: {e!r}")
@@ -1099,7 +1378,9 @@ class Handler(BaseHTTPRequestHandler):
                 hosts = {h["address"]: h for h in load_hosts()}
                 if b.get("address") not in hosts:
                     return self.send_json({"error": "Unknown host"}, 400)
-                argv = [MOONLIGHT, "stream", *stream_flags(load_settings()), b["address"], b["app"]]
+                settings = load_settings()
+                settings.update(get_profiles(b["address"]).get(b["app"], {}))  # per-game overrides win
+                argv = [MOONLIGHT, "stream", *stream_flags(settings), b["address"], b["app"]]
                 hand_off("stream", argv)
                 return self.send_json({"ok": True})
             if path == "/api/session":
@@ -1112,18 +1393,74 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": True})
             if path == "/api/settings":
                 current = load_settings()
+                cec_before = current.get("cec")
                 for s in SETTINGS_SCHEMA:
                     if s["key"] in b:
-                        v = b[s["key"]]
-                        if s["type"] == "bool":
-                            v = bool(v)
-                        elif s["type"] == "range":
-                            v = max(s["min"], min(s["max"], int(v)))
-                        elif s["type"] == "choice" and str(v) not in s["options"]:
-                            continue
-                        current[s["key"]] = v
+                        ok, v = clean_setting(s, b[s["key"]])
+                        if ok:
+                            current[s["key"]] = v
                 write_json(SETTINGS_FILE, current)
+                if current.get("cec") and not cec_before:
+                    threading.Thread(target=CEC.register, daemon=True).start()
+                hub.publish("power", POWER.status())
                 return self.send_json({"settings": current})
+            if path == "/api/profile":
+                address, app = str(b.get("address", "")), str(b.get("app", ""))
+                if not address or not app:
+                    return self.send_json({"error": "Missing game"}, 400)
+                return self.send_json({"profile": set_profile(address, app, b.get("values"))})
+            if path == "/api/power":
+                action = b.get("action")
+                if action == "sleep":
+                    if not POWER.sleep("menu"):
+                        return self.send_json({"error": "Lantern can't sleep during a game"}, 409)
+                elif action == "wake":
+                    POWER.wake("ui", switch_input=bool(b.get("switch_input")))
+                else:
+                    return self.send_json({"error": "Unknown action"}, 400)
+                return self.send_json(POWER.status())
+            if path == "/api/activity":
+                POWER.activity(str(b.get("kind", "ui"))[:20])
+                return self.send_json({"state": POWER.state})
+            if path == "/api/sleeptimer":
+                minutes = int(b.get("minutes") or 0)
+                if minutes not in (0, 30, 60, 90, 120):
+                    return self.send_json({"error": "Pick 30, 60, 90 or 120 minutes"}, 400)
+                POWER.set_timer(minutes)
+                return self.send_json(POWER.status())
+            if path == "/api/onboarding":
+                action = b.get("action")
+                if action not in ("done", "skipped", "reset"):
+                    return self.send_json({"error": "Unknown action"}, 400)
+                save_state(onboarding=None if action == "reset" else action)
+                return self.send_json({"ok": True})
+            if path == "/api/hosts/select":
+                save_state(selected_host=str(b.get("address", ""))[:253])
+                return self.send_json({"ok": True})
+            if path == "/api/hosts/wake":
+                ok, msg = wake_on_lan(str(b.get("address", "")))
+                if ok:
+                    STATUS.poke()
+                return self.send_json({"ok": ok, "message": msg}, 200 if ok else 400)
+            if path == "/api/bt/offer/dismiss":
+                BT.decline_offer(str(b.get("mac", "")))
+                return self.send_json({"ok": True})
+            if path == "/api/cec":
+                action = b.get("action")
+                ok = CEC.tv_on() if action == "on" else CEC.tv_off() if action == "off" else CEC.register()
+                return self.send_json({"ok": ok, **CEC.status()}, 200 if ok else 502)
+            if MOCK and path.startswith("/api/mock/"):
+                what = path.rsplit("/", 1)[1]
+                if what in ("autopair", "offer", "fail"):
+                    BT.simulate(what)
+                elif what == "screensaver":
+                    POWER._set_state("screensaver", "mock")
+                elif what == "sleep":
+                    POWER.sleep("menu")
+                elif what == "update":
+                    UPDATE.update(available=True, latest={"version": "0.3.1", "commit": "f00dfacecafe"})
+                    hub.publish("update", update_summary())
+                return self.send_json({"ok": True})
             if path == "/api/hosts/pair":
                 address = str(b.get("address", "")).strip()
                 if not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]{1,253}", address):
@@ -1193,6 +1530,11 @@ def main():
     start_bluetooth()
     INPUT.start()
     STATUS.start()
+    POWER.start()
+    threading.Thread(target=update_check_loop, daemon=True, name="update-check").start()
+    if load_settings().get("cec", True):
+        # Announce ourselves on HDMI-CEC as a playback device (like any streaming box).
+        threading.Thread(target=CEC.register, daemon=True, name="cec-register").start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     srv.daemon_threads = True
     log(f"Lantern API on http://127.0.0.1:{PORT} (mock={MOCK}, bt={BT.__class__.__name__}, "

@@ -5,6 +5,48 @@ set -u
 REPO="MarkJabo/lantern"
 LOG_DIR=/run/lantern
 LOG="$LOG_DIR/update.log"
+HISTORY=/var/log/lantern-update.log
+PREV=/opt/lantern.prev
+
+snapshot() {
+  # Everything an update replaces, so a bad version can be undone.
+  rm -rf "$PREV"
+  mkdir -p "$PREV/opt" "$PREV/units"
+  cp -a /opt/lantern/. "$PREV/opt/"
+  cp -a /usr/local/lib/lantern/lantern-priv /usr/local/bin/lantern "$PREV/"
+  cp -a /etc/systemd/system/lantern-api.service /etc/systemd/system/lantern-session.service "$PREV/units/"
+}
+
+rollback() {
+  [ -d "$PREV/opt" ] || return 1
+  rm -rf /opt/lantern/lib /opt/lantern/ui
+  cp -a "$PREV/opt/." /opt/lantern/
+  # `install` writes a new file instead of overwriting in place, so the copy
+  # of this script that bash is running right now stays intact.
+  install -o root -g root -m 755 "$PREV/lantern-priv" /usr/local/lib/lantern/lantern-priv
+  install -o root -g root -m 755 "$PREV/lantern" /usr/local/bin/lantern
+  install -m 644 "$PREV/units/lantern-api.service" "$PREV/units/lantern-session.service" /etc/systemd/system/
+  systemctl daemon-reload
+  systemctl restart lantern-api
+  if [ "$1" = 1 ]; then systemctl restart lantern-session; fi
+}
+
+healthy() {
+  # Up to 60 s for the new version to prove itself: the API answers, and if
+  # the launcher was on screen before, the UI loaded and connected again.
+  local session_was_active="$1" body
+  for _ in $(seq 1 60); do
+    sleep 1
+    body="$(curl -fsS --max-time 2 http://127.0.0.1:8737/api/health 2>/dev/null)" || { REASON="lantern-api didn't answer"; continue; }
+    case "$body" in *'"ok": true'*) ;; *) REASON="lantern-api isn't healthy"; continue ;; esac
+    if [ "$session_was_active" = 1 ]; then
+      systemctl is-active --quiet lantern-session || { REASON="the launcher didn't start"; continue; }
+      case "$body" in *'"ui_connected": true'*) ;; *) REASON="the launcher screen didn't load"; continue ;; esac
+    fi
+    return 0
+  done
+  return 1
+}
 
 do_update() {
   # Runs inside its own transient systemd unit (see the `update` verb), so
@@ -30,10 +72,32 @@ do_update() {
   SRC="$(find "$TMP" -mindepth 1 -maxdepth 1 -type d | head -n1)"
   [ -f "$SRC/install.sh" ]
   echo "STEP Installing"
-  FAIL_MSG="The installer failed. Run 'lantern update' in a terminal to see why."
+  FAIL_MSG="Couldn't save the current version before updating."
   LANTERN_USER="$(sed -n 's/^User=//p' /etc/systemd/system/lantern-api.service | head -n1)"
   [ -n "$LANTERN_USER" ]
-  LANTERN_USER="$LANTERN_USER" LANTERN_COMMIT="$SHA" bash "$SRC/install.sh" --update
+  snapshot
+  SESSION_WAS_ACTIVE=0
+  systemctl is-active --quiet lantern-session && SESSION_WAS_ACTIVE=1
+  # From here on, failures roll back instead of stopping half-installed.
+  trap - ERR
+  set +e
+  REASON=""
+  if ! LANTERN_USER="$LANTERN_USER" LANTERN_COMMIT="$SHA" bash "$SRC/install.sh" --update; then
+    REASON="the installer failed"
+  else
+    echo "STEP Checking that Lantern starts"
+    healthy "$SESSION_WAS_ACTIVE" && REASON=""
+  fi
+  if [ -n "$REASON" ]; then
+    echo "INFO rolling back: $REASON"
+    logger -t lantern-update "update to ${SHA:0:7} failed ($REASON); rolling back"
+    if rollback "$SESSION_WAS_ACTIVE"; then
+      echo "FAIL The new version didn't work ($REASON), so Lantern went back to the version you had."
+    else
+      echo "FAIL The new version didn't work ($REASON), and the previous version couldn't be restored."
+    fi
+    return 1
+  fi
   echo "DONE $SHA"
 }
 
@@ -61,7 +125,9 @@ case "${1:-}" in
   update)
     if [ "${2:-}" = "--now" ]; then
       do_update
-      exit $?
+      rc=$?
+      { echo "== $(date '+%F %T')"; cat "$LOG"; } >>"$HISTORY" 2>/dev/null
+      exit $rc
     fi
     if systemctl is-active --quiet lantern-update.service; then
       echo "An update is already running."
