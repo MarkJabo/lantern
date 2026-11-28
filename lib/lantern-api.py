@@ -44,6 +44,7 @@ import lantern_bt  # noqa: E402
 import lantern_cec  # noqa: E402
 import lantern_input  # noqa: E402
 import lantern_power  # noqa: E402
+import lantern_radio  # noqa: E402
 
 PORT = int(os.environ.get("LANTERN_PORT", "8737"))
 MOCK = os.environ.get("LANTERN_MOCK") == "1"
@@ -1325,7 +1326,9 @@ def system_info():
     if MOCK:
         wired = True
     ver, commit = installed_version()
-    return {"hostname": hostname, "ip": ip, "wired": wired, "wifi": wifi, "desktop": desktop_available(),
+    wifi_radio = True if MOCK else lantern_radio.wifi_enabled()
+    return {"hostname": hostname, "ip": ip, "wired": wired, "wifi": wifi, "wifi_radio": wifi_radio,
+            "desktop": desktop_available(),
             "moonlight": MOCK or bool(shutil.which(MOONLIGHT)),
             "pin_pairing": "--pin" in supported_pair_flags(),
             "version": ver, "commit": commit[:7]}
@@ -1361,6 +1364,30 @@ def start_bluetooth():
         log(f"bluetooth: {BT.error}; falling back to bluetoothctl")
         BT = lantern_bt.BluetoothCtl(hub, INPUT, log=log)
     BT.policy = bt_policy
+    BT.radio_hint = lantern_radio.pairing_hint
+
+
+def radio_status():
+    if MOCK:
+        return {"wifi": True, "ethernet": True, "warnings": []}
+    return {"wifi": lantern_radio.wifi_enabled(), "ethernet": lantern_radio.ethernet_up(),
+            "warnings": lantern_radio.warnings()}
+
+
+def set_wifi(on):
+    if MOCK:
+        return True, "ok"
+    if not on and not lantern_radio.ethernet_up():
+        return False, "Connect a network cable first: without Wi-Fi the Pi would have no network."
+    try:
+        r = subprocess.run(["sudo", "-n", PRIV, "wifi", "on" if on else "off"], capture_output=True, text=True,
+                           timeout=20)
+    except Exception as e:
+        return False, f"Couldn't change Wi-Fi: {e}"
+    if r.returncode != 0:
+        return False, (r.stderr or r.stdout).strip() or "Couldn't change Wi-Fi"
+    log(f"radio: Wi-Fi turned {'on' if on else 'off'} from the TV")
+    return True, "ok"
 
 
 ART = lantern_art.Art(ART_DIR, hub, load_settings, load_secret, host_boxart, log=log, mock=MOCK)
@@ -1540,7 +1567,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"hosts": discover()})
             if path == "/api/bt":
                 return self.send_json({"devices": BT.devices(), "scanning": BT.scanning(),
-                                       "error": getattr(BT, "error", None), "pair": BT.pair_status()})
+                                       "error": getattr(BT, "error", None), "pair": BT.pair_status(),
+                                       "radio": radio_status()})
             if path == "/api/bt/pair":
                 return self.send_json(BT.pair_status())
             if path == "/api/tailscale":
@@ -1704,8 +1732,16 @@ class Handler(BaseHTTPRequestHandler):
                     save_hosts(hosts)
                 return self.send_json({"ok": True})
             if path == "/api/bt/scan":
+                if getattr(BT, "settling", lambda: False)():
+                    return self.send_json({"error": "A controller is still starting up, and scanning would "
+                                           "disturb it. Try again in a few seconds."}, 409)
                 BT.start_scan(30)
                 return self.send_json({"ok": True})
+            if path == "/api/wifi":
+                ok, msg = set_wifi(bool(b.get("on")))
+                if not ok:
+                    return self.send_json({"error": msg}, 409)
+                return self.send_json({"ok": True, "radio": radio_status()})
             if path == "/api/bt/pair":
                 try:
                     return self.send_json(BT.start_pair(b.get("mac", "")))

@@ -149,6 +149,14 @@ case "${1:-}" in
       basename "$dev" >/sys/bus/hid/drivers_probe 2>/dev/null && echo "reprobed $(basename "$dev")"
     done
     ;;
+  wifi)
+    # Wi-Fi and Bluetooth share the Pi's radio. NetworkManager remembers the
+    # choice across reboots.
+    case "${2:-}" in
+      on | off) nmcli radio wifi "$2" ;;
+      *) echo "usage: lantern-priv wifi on|off" >&2; exit 2 ;;
+    esac
+    ;;
   update)
     if [ "${2:-}" = "--now" ]; then
       do_update
@@ -170,7 +178,7 @@ case "${1:-}" in
     echo "Update started. Progress: $LOG"
     ;;
   *)
-    echo "usage: lantern-priv desktop|launcher|shell|reboot|poweroff|update|hid-reprobe" >&2
+    echo "usage: lantern-priv desktop|launcher|shell|reboot|poweroff|update|hid-reprobe|wifi" >&2
     exit 2
     ;;
 esac

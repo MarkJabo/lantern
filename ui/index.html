@@ -190,6 +190,7 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 .warnbox { margin-top: 1.2rem; padding: 1rem 1.2rem; border-radius: var(--radius); background: rgba(239,122,106,.08); border: 1px solid rgba(239,122,106,.25); color: #f4b0a4; font-size: 1rem; line-height: 1.5; }
 .warnbox p + p { margin-top: .4rem; }
 .panel { background: var(--ink-2); border: 1px solid var(--line); border-radius: calc(var(--radius) * 1.4); padding: 2rem; }
+.radio-warn { margin-top: 1rem; border-color: rgba(245,183,92,.35); }
 .steps { counter-reset: s; display: flex; flex-direction: column; gap: 1.1rem; margin-top: 1rem; }
 .steps li { list-style: none; display: flex; gap: 1rem; color: var(--dim); font-size: 1.05rem; line-height: 1.5; }
 .steps li::before { counter-increment: s; content: counter(s); flex: 0 0 1.8rem; height: 1.8rem; border-radius: 50%; border: 1px solid var(--faint); display: grid; place-items: center; font-size: .85rem; color: var(--text); }
@@ -1259,7 +1260,7 @@ async function pairFlow(address, name) {
 // ---------- Controllers
 function btSub(d) {
   if (d.connected) {
-    if (d.input === false) return "Connected, but not responding. Choose Pair again.";
+    if (d.input === false) return "Connected, but not responding yet. Lantern is restarting it; choose it if this stays.";
     return "Connected" + (d.battery != null ? ` · ${d.battery}% battery` : "");
   }
   return d.paired ? "Paired. Turn it on to connect." : "Ready to pair";
@@ -1275,13 +1276,23 @@ function paintBT() {
   const visible = S.bt.filter(d => d.paired || d.controller || S.scanning);
   syncList($("#bt-list"), visible, d => d.mac, d => `<span class="ico">${d.controller ? ICON.pad : ICON.bt}</span>
       <span class="grow"><div class="t">${esc(d.name)}</div><div class="s">${esc(btSub(d))}</div></span>${btTag(d)}`, d => btAction(d));
-  $("#bt-note").innerHTML = S.btError ? `<p class="note bad" style="margin-top:1rem">${esc(S.btError)}</p>` : "";
+  const warn = (S.radio?.warnings || []).map(w => `<div class="panel radio-warn"><p class="note">${esc(w.text)}</p>${w.action === "wifi_off"
+    ? `<div style="margin-top:1rem"><button class="btn f" id="bt-wifi-off">Turn Wi-Fi off</button></div>` : ""}</div>`).join("");
+  const html = (S.btError ? `<p class="note bad" style="margin-top:1rem">${esc(S.btError)}</p>` : "") + warn;
+  const note = $("#bt-note");
+  if (note._h !== html) {
+    const had = document.activeElement?.id === "bt-wifi-off";
+    note.innerHTML = html; note._h = html;
+    const off = $("#bt-wifi-off");
+    if (off) off.onclick = () => setWifi(false);
+    if (had) focusEl(off || $("#bt-scan"));
+  }
   renderStatus();
 }
 let btPoll;
 async function refreshBT() {
   if (asleep()) return;
-  try { const d = await api("/api/bt"); S.bt = d.devices; S.scanning = d.scanning; S.btError = d.error && !/fallback/i.test(d.error) ? d.error : null; }
+  try { const d = await api("/api/bt"); S.bt = d.devices; S.scanning = d.scanning; S.radio = d.radio; S.btError = d.error && !/fallback/i.test(d.error) ? d.error : null; }
   catch (e) { /* keep the last list */ }
   if (offerData && !offerStillValid()) hideOffer();
   if (S.page === "controllers") paintBT(); else renderStatus();
@@ -1299,13 +1310,21 @@ async function renderBT() {
   clearInterval(btPoll);
   btPoll = setInterval(() => { if (S.page !== "controllers") return clearInterval(btPoll); if (!sseUp || S.scanning) refreshBT(); }, 4000);
 }
+async function setWifi(on) {
+  try {
+    await api("/api/wifi", { on });
+    toast(on ? "Wi-Fi is on" : "Wi-Fi is off. Ethernet carries everything now.");
+  } catch (e) { toast(e.message, true); }
+  await refreshState();
+  if (S.page === "network") renderNetwork(); else refreshBT();
+}
 function btAction(d) {
   if (!d.paired) return btPairFlow(d);
   openModal(`<h1>${esc(d.name)}</h1><p class="lede">${esc(btSub(d))}</p>
     <div class="actions">${d.connected ? `<button class="btn f" data-v="disconnect">Disconnect</button>` : `<button class="btn primary f" data-v="connect">Connect</button>`}
     <button class="btn f" data-v="repair">Pair again</button>
     <button class="btn f" data-v="remove">Forget</button><button class="btn f" data-v="x">Close</button></div>
-    <p class="note" style="margin-top:1.4rem">Not working? Put it in pairing mode and choose <b>Pair again</b>. That clears the old pairing on both sides.</p>`);
+    <p class="note" style="margin-top:1.4rem">Not responding? Choose <b>Pair again</b>: Lantern first restarts it, and only pairs it from scratch if you put it in pairing mode.</p>`);
   $$("#modal [data-v]").forEach(b => b.onclick = async () => {
     const v = b.dataset.v;
     if (v === "x") return closeModal();
@@ -1316,7 +1335,11 @@ function btAction(d) {
     refreshBT();
   });
 }
-const BT_STEPS = ["Removing the old pairing", "Looking for", "Pairing", "Remembering", "Connecting", "Checking the connection", "Waiting for the controller"];
+const BT_STEPS = ["Restarting the controller", "Looking for", "Removing the old pairing", "Pairing", "Remembering", "Connecting", "Checking the connection", "Waiting for the controller"];
+const PAIR_STUCK_MS = 25000;  // every step on the Pi gives up within 20 s; this is the safety net
+function pairStuckMessage(j) {
+  return `Pairing stopped responding${j.step ? ` at “${j.step}”` : ""}. Turn the controller off (hold the PS or Xbox button), then choose Try again.`;
+}
 function updateBTPairModal() {
   const box = $("#btpair-progress"); if (!box) return;
   const j = S.btPair || {};
@@ -1327,7 +1350,7 @@ function updateBTPairModal() {
     box.insertAdjacentHTML("beforeend", `<div class="p cur" data-s="${idx}"><i><span class="spinner"></span></i>${esc(j.step)}</div>`);
   }
   if (j.state === "paired") {
-    closeModal(); toast(`${shortName(j.name)} is ready`); refreshBT();
+    closeModal(); toast(j.message && !/is paired$/.test(j.message) ? j.message : `${shortName(j.name)} is ready`); refreshBT();
   } else if (j.state === "failed") {
     box.querySelectorAll(".p.cur").forEach(p => { p.className = "p"; p.querySelector("i").textContent = "✕"; });
     $("#btpair-msg").className = "note bad"; $("#btpair-msg").textContent = j.message || "Pairing didn't work.";
@@ -1347,10 +1370,16 @@ async function btPairFlow(d) {
   try { S.btPair = await api("/api/bt/pair", { mac: d.mac }); }
   catch (e) { S.btPair = { mac: d.mac, name: d.name, state: "failed", message: e.message }; }
   updateBTPairModal();
-  // Poll as well as listen, so progress shows even if the event stream is reconnecting.
+  // Poll as well as listen, so progress shows even if the event stream is
+  // reconnecting. If nothing moves for PAIR_STUCK_MS, say so and stop waiting.
+  let lastStep = S.btPair?.step, lastChange = Date.now();
   while ($("#btpair-progress") && S.btPair && S.btPair.state === "running") {
     await sleep(700);
-    try { S.btPair = await api("/api/bt/pair"); } catch { continue; }
+    try { S.btPair = await api("/api/bt/pair"); } catch { /* keep the watchdog running */ }
+    if (S.btPair?.step !== lastStep) { lastStep = S.btPair?.step; lastChange = Date.now(); }
+    if (S.btPair?.state === "running" && Date.now() - lastChange > PAIR_STUCK_MS) {
+      S.btPair = { ...S.btPair, state: "failed", message: pairStuckMessage(S.btPair) };
+    }
     updateBTPairModal();
   }
 }
@@ -1367,8 +1396,16 @@ function showMoment(d) {
   const fam = /dualsense|dualshock|^wireless controller$/i.test(d.name || "") ? "ps" : (S.input.family || "xbox");
   const aName = LABELS[fam].a;
   let title, sub;
-  if (d.state === "found") { title = `${name} found`; sub = `<span class="spinner"></span>&nbsp; Connecting…`; }
-  else if (d.state === "connecting") { title = `${name} found`; sub = `<span class="spinner"></span>&nbsp; Connecting…`; }
+  if (d.state === "found" || d.state === "connecting") {
+    title = `${name} found`; sub = `<span class="spinner"></span>&nbsp; ${esc(d.step || "Connecting")}…`;
+    // Never spin forever: if no news arrives, ask the Pi, and give up with a reason.
+    momentTimer = setTimeout(async () => {
+      let j = null; try { j = await api("/api/bt/pair"); } catch { /* treat as stuck */ }
+      if (j && j.mac === d.mac && j.state === "paired") showMoment({ ...d, state: "ready", name: j.name });
+      else if (j && j.mac === d.mac && j.state === "failed") showMoment({ ...d, state: "failed", message: j.message });
+      else showMoment({ ...d, state: "failed", message: pairStuckMessage(j || d) });
+    }, PAIR_STUCK_MS);
+  }
   else if (d.state === "ready") { title = "Ready"; sub = `${name} is connected. Press <b>${aName}</b> to continue.`; momentTimer = setTimeout(closeMoment, 20000); }
   else { title = `Couldn't connect ${name}`; sub = `${esc(d.message || "Something went wrong.")}<br>Lantern is still listening.`; momentTimer = setTimeout(closeMoment, 9000); }
   m.innerHTML = `<div><div class="big-pad">${ICON.pad}</div><h1>${title}</h1><p class="lede">${sub}</p>
@@ -1591,8 +1628,12 @@ async function renderNetwork() {
     <div class="row"><span class="ico">${ICON.net}</span><span class="grow"><div class="t">${s.wired ? "Ethernet" : s.ip ? "Wi-Fi" : "Not connected"}</div>
       <div class="s">${s.ip ? "Address " + esc(s.ip) : "Plug in a network cable"}</div></span><span class="tag ${s.wired ? "ok" : "amber"}">${s.wired ? "Best" : s.ip ? "OK" : "Off"}</span></div>
     <div class="row"><span class="ico">${ICON.pc}</span><span class="grow"><div class="t">${esc(s.hostname || "lantern")}</div><div class="s">This Pi's name on your network</div></span></div>
-    ${s.wired ? (s.wifi ? `<p class="note" style="margin-top:1rem">Wi-Fi is also on. The Pi's Wi-Fi and Bluetooth share one radio, so with a network cable plugged in, turning Wi-Fi off can make wireless controllers steadier.</p>` : "")
-      : `<p class="note" style="margin-top:1rem">Wi-Fi works, but a network cable removes most stutter and lag. If you can run a cable, do.</p>`}`;
+    ${s.wifi_radio !== null && s.wifi_radio !== undefined ? `<button class="row f" id="net-wifi"><span class="ico">${ICON.net}</span><span class="grow"><div class="t">Wi-Fi</div>
+      <div class="s">${s.wifi_radio ? (s.wired ? "On. It shares the radio with Bluetooth; with a cable connected you can turn it off." : "On. Connect a network cable before turning it off.") : "Off. Bluetooth controllers have the radio to themselves."}</div></span>
+      <span class="toggle ${s.wifi_radio ? "on" : ""}"></span></button>` : ""}
+    ${s.wired ? "" : `<p class="note" style="margin-top:1rem">Wi-Fi works, but a network cable removes most stutter and lag. If you can run a cable, do.</p>`}`;
+  const wb = $("#net-wifi");
+  if (wb) wb.onclick = () => setWifi(!S.system.wifi_radio);
   let ts; try { ts = await api("/api/tailscale"); } catch { ts = { installed: false }; }
   if (S.page !== "network") return;
   S.ts = ts;

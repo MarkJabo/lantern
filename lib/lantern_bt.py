@@ -69,6 +69,38 @@ SEEN_WINDOW = 45        # s: ... the second time within this long of the last. O
                         # of this one, see autopair_loop) confirms it.
 
 
+SETTLE_S = 20           # s: no discovery this soon after a controller connects (its driver
+                        # asks the controller for reports while starting; discovery takes
+                        # most of the radio's time and makes those requests time out)
+HEAL_BACKOFF = (30, 120, 600)  # s between automatic driver restarts for one connection;
+                               # after the last one Lantern stops until it reconnects
+STEP_LIMIT = 20         # s: no single pairing step may take longer than this
+
+
+def heal_wait(attempts):
+    """Seconds to wait before automatic driver restart number attempts+1, or
+    None when Lantern has tried enough for this connection."""
+    if attempts == 0:
+        return 0
+    if attempts > len(HEAL_BACKOFF):
+        return None
+    return HEAL_BACKOFF[attempts - 1]
+
+
+def controllers_settling(connected, now):
+    """connected: [(connected_at, has_pad)] for connected controllers. True while
+    any of them is still starting (connected recently, or connected without a
+    working gamepad device): discovery must stay off then."""
+    return any(now - since < SETTLE_S or not has_pad for since, has_pad in connected)
+
+
+class PairError(Exception):
+    """A pairing failure with the real reason and one clear next step."""
+
+    def __init__(self, reason, next_step):
+        super().__init__(f"{reason} {next_step}")
+
+
 def note_seen(seen, mac, now):
     """Record that a device was heard advertising. seen: mac -> [first, last, count]."""
     s = seen.get(mac)
@@ -248,8 +280,14 @@ class BlueZ:
         self.declined = {}          # mac -> time the user said "not now"
         self.user_scan_until = 0
         self.bg_mode = None
-        self.healing = {}           # mac -> last self-heal attempt
+        self.heal_tries = {}        # mac -> automatic driver restarts this connection
+        self.heal_next = {}         # mac -> earliest time for the next one
+        self.healing_now = set()    # macs with a restart in progress
+        self.heal_lock = threading.Lock()
+        self.connected_at = {}      # mac -> when this controller connected
         self.confirming = {}        # mac -> when we last extended a scan to confirm it
+        self.radio_hint = None      # () -> advice about radio interference, or None
+        self.settling_logged = False
 
     # ------------------------------------------------------------ setup
     def start(self):
@@ -299,9 +337,14 @@ class BlueZ:
         for d in [dict(ifs[DEVICE]) for ifs in self.objects.values() if DEVICE in ifs]:
             if d.get("Address") and any(d.get(k) for k in ("Paired", "Trusted", "Connected")):
                 self.recently_paired[str(d["Address"])] = time.time()
-            if d.get("Connected") and is_controller(str(d.get("Name", "")), d.get("Icon"), d.get("Class"),
-                                                    d.get("Appearance")):
-                threading.Thread(target=self._heal_input, args=(str(d["Address"]), 12), daemon=True).start()
+            ctl = is_controller(str(d.get("Name", "")), d.get("Icon"), d.get("Class"), d.get("Appearance"))
+            if ctl and (d.get("Paired") or d.get("Bonded")) and not d.get("Trusted"):
+                threading.Thread(target=self._trust, args=(str(d["Address"]), "it was paired but not trusted"),
+                                 daemon=True).start()
+            if d.get("Connected") and ctl:
+                self.connected_at.setdefault(str(d["Address"]), time.time())
+                threading.Thread(target=self._heal_input, args=(str(d["Address"]), 12),
+                                 kwargs={"reason": "was connected when Lantern started"}, daemon=True).start()
         try:
             mgr = dbus.Interface(self.bus.get_object(BLUEZ, "/org/bluez"), "org.bluez.AgentManager1")
             try:
@@ -376,8 +419,17 @@ class BlueZ:
             self.hub.publish("bt", {"event": "connected" if changed["Connected"] else "disconnected",
                                     "mac": str(dev.get("Address", "")), "name": name, "controller": ctl})
             mac = str(dev.get("Address", ""))
-            if changed["Connected"] and ctl and mac and self.job.mac != mac:
-                threading.Thread(target=self._heal_input, args=(mac, 10), daemon=True).start()
+            if changed["Connected"] and ctl and mac:
+                self.connected_at[mac] = time.time()
+                self.heal_tries.pop(mac, None)
+                self.heal_next.pop(mac, None)
+                if self.job.state != "running" or self.job.mac != mac:
+                    threading.Thread(target=self._heal_input, args=(mac, 10),
+                                     kwargs={"reason": "just connected"}, daemon=True).start()
+            elif not changed["Connected"] and mac:
+                self.connected_at.pop(mac, None)
+                self.heal_tries.pop(mac, None)
+                self.heal_next.pop(mac, None)
         elif iface == ADAPTER and "Discovering" in changed:
             self.hub.publish("bt", {"event": "scan", "scanning": bool(changed["Discovering"])})
         elif iface in (DEVICE, "org.bluez.Battery1"):
@@ -385,11 +437,57 @@ class BlueZ:
 
     # ------------------------------------------------------------ agent policy
     def agent_allows(self, device_path):
+        """Called on the loop thread for every agent request."""
         if device_path == self.pairing_path:
             return True
         with self.lock:
             dev = self.objects.get(device_path, {}).get(DEVICE, {})
-        return bool(dev.get("Trusted"))
+        if dev.get("Trusted"):
+            return True
+        if dev.get("Paired") or dev.get("Bonded"):
+            # Bonded means a pairing completed, which takes pairing mode on
+            # the controller: not a stranger. (A Pair() that timed out on our
+            # side can still finish bonding; refusing it here left a
+            # "connected" controller whose input never opened.)
+            mac = str(dev.get("Address", ""))
+            if mac:
+                threading.Thread(target=self._trust, args=(mac, "it reconnected paired but not trusted"),
+                                 daemon=True).start()
+            return True
+        return False
+
+    def _trust(self, mac, why):
+        try:
+            if not self._dev(mac).get("Trusted"):
+                self._set(self._dev_path(mac), DEVICE, "Trusted", dbus.Boolean(True))
+                self.log(f"bluetooth: trusting {mac}: {why}")
+        except Exception as e:
+            self.log(f"bluetooth: couldn't trust {mac}: {friendly(e)}")
+
+    # ------------------------------------------------------------ controllers starting up
+    def _connected_controllers(self):
+        """[(mac, name, connected_at, has_pad)] for connected controllers."""
+        with self.lock:
+            items = [dict(ifs[DEVICE]) for ifs in self.objects.values() if DEVICE in ifs]
+        out, now = [], time.time()
+        have_input = bool(self.input and self.input.available)
+        for d in items:
+            if not d.get("Connected"):
+                continue
+            name = str(d.get("Alias") or d.get("Name") or "")
+            if not is_controller(name, d.get("Icon"), d.get("Class"), d.get("Appearance")):
+                continue
+            mac = str(d.get("Address", ""))
+            since = self.connected_at.setdefault(mac, now)
+            out.append((mac, name, since, self.input.has_pad(mac) if have_input else True))
+        return out
+
+    def settling(self):
+        if getattr(self.input, "paused", False):
+            return False  # a game has the controllers; the stream policy already stops discovery
+        # A controller Lantern has given up repairing doesn't hold discovery off forever.
+        return controllers_settling([(since, has_pad or heal_wait(self.heal_tries.get(mac, 0)) is None)
+                                     for mac, _, since, has_pad in self._connected_controllers()], time.time())
 
     # ------------------------------------------------------------ calls from HTTP threads
     def _call(self, path, iface, method, *args, timeout=25, signature=None):
@@ -583,7 +681,18 @@ class BlueZ:
         while True:
             time.sleep(1)
             try:
-                if not self.adapter or self.job.state == "running" or not self.policy:
+                if not self.adapter:
+                    continue
+                self._maybe_heal()
+                if self.job.state == "running" or not self.policy:
+                    continue
+                if self.settling():
+                    # A controller is starting up (or connected but not working):
+                    # keep the radio free for it. This includes a user's scan.
+                    if self.scanning():
+                        self.log("bluetooth: pausing discovery while a controller starts up")
+                        self.user_scan_until = 0
+                        self.stop_scan()
                     continue
                 allowed, mode, duty = self.policy()
                 self.bg_mode = mode if allowed else None
@@ -622,28 +731,85 @@ class BlueZ:
                 self.log(f"bluetooth: autopair: {e!r}")
                 time.sleep(5)
 
-    def _heal_input(self, mac, wait=10, force=False):
+    def _maybe_heal(self):
+        """Connected controllers without a gamepad device get their driver
+        restarted, with growing pauses (see HEAL_BACKOFF), never in a loop."""
+        if not (self.input and self.input.available) or getattr(self.input, "paused", False):
+            return
+        now = time.time()
+        for mac, name, since, has_pad in self._connected_controllers():
+            if has_pad or mac in self.healing_now or now - since < 12:
+                continue
+            if self.job.state == "running" and self.job.mac == mac:
+                continue
+            if heal_wait(self.heal_tries.get(mac, 0)) is None or now < self.heal_next.get(mac, 0):
+                continue
+            threading.Thread(target=self._heal_input, args=(mac, 0),
+                             kwargs={"reason": f"connected {int(now - since)} s ago with no gamepad device"},
+                             daemon=True).start()
+
+    def _heal_input(self, mac, wait=10, force=False, reason="connected"):
         """A controller can connect while its kernel driver fails to start (the
-        DualSense's feature report sometimes times out on the first connection),
-        leaving a "connected" controller that does nothing. If no gamepad shows
-        up, have the kernel probe it again. Returns True if a gamepad exists."""
+        DualSense's firmware-info feature report times out when the radio is
+        busy), leaving a "connected" controller that does nothing. If no
+        gamepad shows up, ask the kernel to probe it again: with discovery
+        stopped, logged with the reason, and backing off between attempts.
+        Returns True if a gamepad exists."""
         if not (self.input and self.input.available) or getattr(self.input, "paused", False):
             return True  # (paused: a game has the controllers; Moonlight sees them directly)
         if self._wait(lambda: self.input.has_pad(mac), wait):
+            self.heal_tries.pop(mac, None)
             return True
         if not self._dev(mac).get("Connected"):
             return False
-        if not force and time.time() - self.healing.get(mac, 0) < 60:
-            return False
-        self.healing[mac] = time.time()
-        self.log(f"bluetooth: {mac} connected without a gamepad device; asking the kernel to try again")
+        tries = self.heal_tries.get(mac, 0)
+        if not force:
+            delay = heal_wait(tries)
+            if delay is None or time.time() < self.heal_next.get(mac, 0):
+                return False
+        with self.heal_lock:
+            if mac in self.healing_now:
+                return False
+            self.healing_now.add(mac)
         try:
-            subprocess.run(["sudo", "-n", PRIV, "hid-reprobe"], capture_output=True, timeout=15)
-        except Exception as e:
-            self.log(f"bluetooth: hid-reprobe: {e!r}")
-        ok = self._wait(lambda: self.input.has_pad(mac), 10)
-        self.log(f"bluetooth: {mac} " + ("is working now" if ok else "still has no gamepad device"))
-        return ok
+            tries += 1
+            self.heal_tries[mac] = tries
+            nxt = heal_wait(tries)
+            self.heal_next[mac] = time.time() + (nxt if nxt is not None else 0)
+            if self.scanning():
+                self.user_scan_until = 0
+                self.stop_scan()  # the driver's start-up requests need the radio
+                time.sleep(1)
+            self.log(f"bluetooth: {mac} {reason}; restarting its driver "
+                     f"(attempt {tries} of {len(HEAL_BACKOFF) + 1})")
+            try:
+                r = subprocess.run(["sudo", "-n", PRIV, "hid-reprobe"], capture_output=True, text=True, timeout=15)
+                if r.stdout.strip():
+                    self.log(f"bluetooth: {r.stdout.strip()}")
+            except Exception as e:
+                self.log(f"bluetooth: hid-reprobe: {e!r}")
+            ok = self._wait(lambda: self.input.has_pad(mac), 10)
+            if ok:
+                self.log(f"bluetooth: {mac} is working now")
+                self.heal_tries.pop(mac, None)
+            elif nxt is None:
+                self.log(f"bluetooth: {mac} still has no gamepad device; not retrying until it reconnects")
+            else:
+                self.log(f"bluetooth: {mac} still has no gamepad device; next try in {nxt} s")
+            return ok
+        finally:
+            self.healing_now.discard(mac)
+
+    def _seen_since(self, mac, since):
+        s = self.seen.get(mac)
+        return bool(s and s[1] >= since)
+
+    def _next_step(self, fallback):
+        try:
+            hint = self.radio_hint() if self.radio_hint else None
+        except Exception:
+            hint = None
+        return hint or fallback
 
     def _wait(self, fn, seconds, every=0.25):
         end = time.time() + seconds
@@ -654,11 +820,36 @@ class BlueZ:
         return fn()
 
     def _pair_worker(self, job):
+        """Every step is bounded (STEP_LIMIT) and every failure says why and
+        what to do next. An existing pairing is only removed once the
+        controller is seen in pairing mode, so choosing Pair on a controller
+        that isn't in pairing mode never breaks a pairing that works."""
         mac, path = job.mac, self._dev_path(job.mac)
+        name = job.name
+        again = "Hold Create and the PS button (on Xbox: the pair button) until the light flashes fast, " \
+                "then choose Pair again."
         try:
             dev = self._dev(mac)
-            # 1. A stale bond is the usual reason a controller "won't pair again":
-            #    the controller forgot its key, bluez didn't. Start clean.
+            name = str(dev.get("Alias") or job.name)
+            ctl = is_controller(name, dev.get("Icon"), dev.get("Class"), dev.get("Appearance"))
+            have_input = bool(self.input and self.input.available)
+            # 0. Connected but doing nothing: restart its driver before touching the pairing.
+            if dev.get("Connected") and (dev.get("Paired") or dev.get("Bonded")) and ctl and have_input:
+                if self.input.has_pad(mac):
+                    job.state, job.step, job.message = "paired", "Done", f"{name} is already connected and working"
+                    return
+                self._step(job, "Restarting the controller's driver")
+                if self._heal_input(mac, 2, force=True, reason="Pair was chosen while it wasn't responding"):
+                    job.state, job.step, job.message = "paired", "Done", f"{name} is working again"
+                    return
+            # 1. Find it in pairing mode. The old pairing stays until we know it can pair again.
+            self._step(job, f"Looking for {name} in pairing mode")
+            since = time.time() - 8  # heard this recently = still in pairing mode (auto-pairing just did)
+            self.start_scan(30)
+            if not self._wait(lambda: self._seen_since(mac, since), STEP_LIMIT):
+                raise PairError(f"Couldn't find {name} in pairing mode.", again)
+            # 2. Clear a stale bond: the usual reason a controller "won't pair again".
+            dev = self._dev(mac)
             if dev and (dev.get("Paired") or dev.get("Bonded") or dev.get("Trusted")):
                 self._step(job, "Removing the old pairing")
                 try:
@@ -666,12 +857,8 @@ class BlueZ:
                 except Exception:
                     pass
                 self._wait(lambda: not self._dev(mac), 5)
-            # 2. Make sure bluez can see it (it must be in pairing mode).
-            if not self._dev(mac):
-                self._step(job, f"Looking for {job.name}. Keep it in pairing mode.")
-                self.start_scan(30)
-                if not self._wait(lambda: bool(self._dev(mac)), 25):
-                    raise RuntimeError("Couldn't find the controller. Put it in pairing mode, then try again.")
+                if not self._wait(lambda: bool(self._dev(mac)), 10):
+                    raise PairError(f"{name} left pairing mode.", again)
             # Inquiry scanning interferes with paging; stop it before pairing.
             self.stop_scan()
             time.sleep(0.5)
@@ -679,46 +866,55 @@ class BlueZ:
             self._step(job, "Pairing")
             self.pairing_path = path
             try:
-                self._call(path, DEVICE, "Pair", timeout=40)
-            except dbus.exceptions.DBusException as e:
-                if "AlreadyExists" not in (e.get_dbus_name() or ""):
-                    raise RuntimeError(friendly(e))
+                self._call(path, DEVICE, "Pair", timeout=STEP_LIMIT - 5)
+            except Exception as e:
+                ename = e.get_dbus_name() if isinstance(e, dbus.exceptions.DBusException) else ""
+                if "AlreadyExists" in (ename or ""):
+                    pass
+                elif self._wait(lambda: self._dev(mac).get("Paired") or self._dev(mac).get("Bonded"), 5):
+                    self.log(f"bluetooth: Pair() for {mac} returned {ename or e!r}, but it bonded; continuing")
+                elif "NoReply" in (ename or "") or isinstance(e, RuntimeError):
+                    raise PairError(f"{name} didn't answer the pairing request within {STEP_LIMIT} seconds.",
+                                    self._next_step(again))
+                else:
+                    raise PairError(friendly(e), self._next_step(again))
             # 4. Trust, so it can reconnect by itself whenever it's turned on.
             self._step(job, "Remembering the controller")
             self._set(path, DEVICE, "Trusted", dbus.Boolean(True))
-            # 5. Connect (controllers often connect on their own right after pairing).
+            # 5. Connect (controllers usually connect on their own right after pairing).
             self._step(job, "Connecting")
-            if not self._wait(lambda: self._dev(mac).get("Connected"), 3):
-                for attempt in range(2):
-                    try:
-                        self._call(path, DEVICE, "Connect", timeout=20)
-                        break
-                    except dbus.exceptions.DBusException as e:
-                        n = e.get_dbus_name() or ""
-                        if "AlreadyConnected" in n or "InProgress" in n:
-                            break
-                        if attempt == 1:
-                            raise RuntimeError("Paired, but couldn't connect: " + friendly(e))
-                        time.sleep(2)
+            if not self._wait(lambda: self._dev(mac).get("Connected"), 4):
+                try:
+                    self._call(path, DEVICE, "Connect", timeout=STEP_LIMIT - 6)
+                except dbus.exceptions.DBusException as e:
+                    n = e.get_dbus_name() or ""
+                    if "AlreadyConnected" not in n and "InProgress" not in n:
+                        raise PairError("Paired, but it didn't connect: " + friendly(e),
+                                        "Press the PS / Xbox button to turn it on.")
+                except RuntimeError:
+                    raise PairError("Paired, but it didn't connect in time.",
+                                    "Press the PS / Xbox button to turn it on.")
             # 6. Verify the way bluetoothctl info would: Paired, Trusted, Connected.
             self._step(job, "Checking the connection")
-            ok = self._wait(lambda: all(self._dev(mac).get(k) for k in ("Paired", "Trusted", "Connected")), 10)
+            ok = self._wait(lambda: all(self._dev(mac).get(k) for k in ("Paired", "Trusted", "Connected")), 8)
             d = self._dev(mac)
             if not ok:
                 missing = [k for k in ("Paired", "Trusted", "Connected") if not d.get(k)]
-                raise RuntimeError("Pairing didn't stick (not " + ", ".join(missing).lower() + "). Try again.")
+                raise PairError("Pairing didn't stick (not " + ", ".join(missing).lower() + ").", again)
             # 7. For controllers, make sure Linux actually made an input device.
-            name = str(d.get("Alias") or job.name)
-            if self.input and self.input.available and is_controller(name, d.get("Icon"), d.get("Class")):
+            name = str(d.get("Alias") or name)
+            if have_input and is_controller(name, d.get("Icon"), d.get("Class")):
                 self._step(job, "Waiting for the controller to respond")
-                if not self._heal_input(mac, 8, force=True):
-                    raise RuntimeError("Connected, but the controller isn't responding. Turn it off, "
-                                       "then choose Pair again.")
+                if not self._heal_input(mac, 8, force=True, reason="was just paired"):
+                    raise PairError("Paired and connected, but the controller isn't answering its driver.",
+                                    self._next_step("Turn it off (hold the PS / Xbox button), then press it once "
+                                                    "to reconnect."))
             job.name = name
             job.state, job.step, job.message = "paired", "Done", f"{name} is paired"
             self.fails.pop(mac, None)
         except Exception as e:
-            job.state, job.message = "failed", friendly(e) if not isinstance(e, RuntimeError) else str(e)
+            job.state = "failed"
+            job.message = str(e) if isinstance(e, (PairError, RuntimeError)) else friendly(e)
             self.log(f"bluetooth: pairing {mac} failed: {job.message}")
             if job.auto:
                 self.fails[mac] = self.fails.get(mac, 0) + 1
