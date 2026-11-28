@@ -810,6 +810,12 @@ class BlueZ:
                 self.user_scan_until = 0
                 self.stop_scan()  # the driver's start-up requests need the radio
                 time.sleep(1)
+            dev = self._dev(mac)
+            le = dev.get("Class") is None  # Bluetooth LE: the input device comes several seconds after connecting
+            if not hid_device_exists(mac) and le and time.time() - self.connected_at.get(mac, time.time()) < 30:
+                self.heal_tries[mac] = tries - 1  # not an attempt: it's still starting
+                self.heal_next[mac] = 0
+                return False
             if not hid_device_exists(mac):
                 # Connected, but its input channel never opened. Seen when BlueZ
                 # has the bond but never got the controller's HID record (it
@@ -971,7 +977,8 @@ class BlueZ:
             name = str(d.get("Alias") or name)
             if have_input and is_controller(name, d.get("Icon"), d.get("Class")):
                 self._step(job, "Waiting for the controller to respond")
-                if not self._heal_input(mac, 8, force=True, reason="was just paired"):
+                wait = 20 if d.get("Class") is None else 8  # LE controllers take longer to show up
+                if not self._heal_input(mac, wait, force=True, reason="was just paired"):
                     raise PairError("Paired and connected, but the controller isn't answering its driver.",
                                     self._next_step("Turn it off (hold the PS / Xbox button), then press it once "
                                                     "to reconnect."))
