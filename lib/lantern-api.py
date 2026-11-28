@@ -1413,6 +1413,20 @@ def bt_signal():
             for mac, (raw, ltype) in lantern_hci.rssi_all(bt_adapter_index()).items()}
 
 
+def bt_links():
+    """{MAC: dropout stats} for connected controllers whose link can be watched."""
+    if MOCK:
+        return {d["mac"]: {"rate": 250, "dropouts_1m": random.choice([0, 0, 1, 3]), "longest_1m_ms": 640,
+                           "dropouts_10m": 4, "since": 300} for d in BT.devices() if d["connected"]}
+    out = {}
+    for d in BT.devices():
+        if d["connected"]:
+            st = INPUT.link_stats(d["mac"])
+            if st:
+                out[d["mac"]] = st
+    return out
+
+
 def builtin_bt_off():
     try:
         return BT_SWITCH_MARK in BOOT_CONFIG.read_text()
@@ -1703,13 +1717,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"devices": BT.devices(), "scanning": BT.scanning(),
                                        "error": getattr(BT, "error", None), "pair": BT.pair_status(),
                                        "radio": radio_status(), "adapter": adapter_status(),
-                                       "signal": bt_signal()})
+                                       "signal": bt_signal(), "links": bt_links()})
             if path == "/api/bt/pair":
                 return self.send_json(BT.pair_status())
             if path == "/api/volume":
                 return self.send_json(VOLUME.status())
             if path == "/api/bt/signal":
-                return self.send_json({"signal": bt_signal()})
+                return self.send_json({"signal": bt_signal(), "links": bt_links()})
             if path == "/api/bt/adapter":
                 return self.send_json(adapter_status())
             if path == "/api/display":

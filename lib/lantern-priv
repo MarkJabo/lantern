@@ -183,6 +183,16 @@ case "${1:-}" in
       *) echo "usage: lantern-priv bt-onboard on|off" >&2; exit 2 ;;
     esac
     ;;
+  bt-active)
+    # Keep one connected controller's link out of Bluetooth sniff mode (a
+    # power-saving schedule that delivers its input in bursts, 67.5 ms apart
+    # for a DualSense). Sending HCI commands needs root.
+    if [[ "${2:-}" =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]]; then
+      python3 -I /opt/lantern/lib/lantern_hci.py active "$2"
+    else
+      echo "usage: lantern-priv bt-active AA:BB:CC:DD:EE:FF" >&2; exit 2
+    fi
+    ;;
   update)
     if [ "${2:-}" = "--now" ]; then
       do_update
@@ -204,7 +214,7 @@ case "${1:-}" in
     echo "Update started. Progress: $LOG"
     ;;
   *)
-    echo "usage: lantern-priv desktop|launcher|shell|reboot|poweroff|update|hid-reprobe|wifi|bt-onboard" >&2
+    echo "usage: lantern-priv desktop|launcher|shell|reboot|poweroff|update|hid-reprobe|wifi|bt-onboard|bt-active" >&2
     exit 2
     ;;
 esac

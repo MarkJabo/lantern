@@ -172,3 +172,90 @@ def adapters(sys_root="/sys"):
                 break
         out.append(info)
     return out
+
+
+# ------------------------------------------------------------------ sniff mode
+# A classic Bluetooth link can drop into sniff mode, a power-saving schedule
+# where the two radios only meet every N slots (a DualSense asks for 67.5 ms).
+# Reports then arrive in bursts, input waits up to one interval, and every
+# missed meeting (interference) costs a whole interval more. Lantern keeps
+# controllers out of it while they're connected: their link policy allows
+# role switches but not sniff, and an ongoing sniff is ended.
+LP_RSWITCH, LP_HOLD, LP_SNIFF = 0x01, 0x02, 0x04
+OP_EXIT_SNIFF = (0x02 << 10) | 0x0004
+OP_READ_LP = (0x02 << 10) | 0x000C
+OP_WRITE_LP = (0x02 << 10) | 0x000D
+
+
+def _command(s, opcode, params, timeout=0.6):
+    """Send one HCI command; returns (status, return params) from its Command
+    Complete or Command Status event, or (None, b"") on timeout."""
+    s.send(struct.pack("<BHB", 0x01, opcode, len(params)) + params)
+    end = time.monotonic() + timeout
+    while True:
+        left = end - time.monotonic()
+        if left <= 0 or not select.select([s], [], [], left)[0]:
+            return None, b""
+        pkt = s.recv(260)
+        if len(pkt) < 7 or pkt[0] != 0x04:
+            continue
+        if pkt[1] == EVT_CMD_COMPLETE and struct.unpack_from("<H", pkt, 4)[0] == opcode:
+            return pkt[6], pkt[7:]
+        if pkt[1] == EVT_CMD_STATUS and struct.unpack_from("<H", pkt, 5)[0] == opcode:
+            return pkt[3], b""
+
+
+def _cmd_socket(dev_id):
+    s = _open(dev_id)
+    s.setsockopt(socket.SOL_HCI, socket.HCI_FILTER,
+                 struct.pack("<IQHxx", 1 << 0x04, (1 << EVT_CMD_COMPLETE) | (1 << EVT_CMD_STATUS), 0))
+    return s
+
+
+def _classic_handle(mac, dev_id):
+    for m, handle, ltype in connections(dev_id):
+        if m == mac.upper() and ltype != LE_LINK:
+            return handle
+    return None
+
+
+def link_policy(mac, dev_id=0):
+    """The connection's link policy bits (no root needed), or None."""
+    handle = _classic_handle(mac, dev_id)
+    if handle is None:
+        return None
+    s = _cmd_socket(dev_id)
+    try:
+        status, ret = _command(s, OP_READ_LP, struct.pack("<H", handle))
+        return struct.unpack_from("<H", ret, 2)[0] if status == 0 and len(ret) >= 4 else None
+    finally:
+        s.close()
+
+
+def keep_active(mac, dev_id=0):
+    """Root only (lantern-priv bt-active): no sniff mode for this connection.
+    Returns a short result line."""
+    handle = _classic_handle(mac, dev_id)
+    if handle is None:
+        return "not connected over classic Bluetooth"
+    s = _cmd_socket(dev_id)
+    try:
+        st, _ = _command(s, OP_WRITE_LP, struct.pack("<HH", handle, LP_RSWITCH))
+        st2, _ = _command(s, OP_EXIT_SNIFF, struct.pack("<H", handle))
+        # 0x0C (command disallowed) from Exit Sniff just means it wasn't in sniff.
+        return f"policy {'set' if st == 0 else f'failed ({st})'}, sniff {'ended' if st2 == 0 else 'not active'}"
+    finally:
+        s.close()
+
+
+if __name__ == "__main__":
+    import re
+    import sys
+    if len(sys.argv) == 3 and sys.argv[1] in ("active", "policy") and re.fullmatch(r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", sys.argv[2]):
+        if sys.argv[1] == "active":
+            print(keep_active(sys.argv[2]))
+        else:
+            print(link_policy(sys.argv[2]))
+    else:
+        print("usage: lantern_hci.py active|policy AA:BB:CC:DD:EE:FF", file=sys.stderr)
+        sys.exit(2)

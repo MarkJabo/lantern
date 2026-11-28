@@ -1509,7 +1509,7 @@ function btSub(d) {
     if (d.needs_repair) return "Its pairing is incomplete. Choose it, then Forget, and pair it again.";
     if (d.input === false) return "Connected, but not responding yet. Lantern is restarting it; choose it if this stays.";
     if (d.live === false) return "Connecting. Press a button on it.";
-    return "Connected" + (d.battery != null ? ` · ${d.battery}% battery` : "");
+    return "Connected" + (d.battery != null ? ` · ${d.battery}% battery` : "") + linkText(d);
   }
   return d.paired ? "Paired. Turn it on to connect." : "Ready to pair";
 }
@@ -1526,7 +1526,9 @@ function paintBT() {
   syncList($("#bt-list"), visible, d => d.mac, d => `<span class="ico">${d.controller ? ICON.pad : ICON.bt}</span>
       <span class="grow"><div class="t">${esc(d.name)}</div><div class="s">${esc(btSub(d))}</div></span>${signalHTML(d)}${btTag(d)}`, d => btAction(d));
   const weakOnes = S.bt.filter(d => d.connected && S.signal?.[d.mac]?.weak).map(d => shortName(d.name));
-  const weakNote = weakOnes.length ? `<div class="panel radio-warn"><p class="note"><b>Weak signal from ${esc(weakOnes.join(" and "))}.</b> Move the Pi out from behind the TV and out of any metal case, and keep USB 3 cables and drives away from it. Aim for three bars or more.</p></div>` : "";
+  const stally = S.bt.filter(d => d.connected && (S.links?.[d.mac]?.dropouts_1m || 0) > 0 && !S.signal?.[d.mac]?.weak).map(d => shortName(d.name));
+  const stallNote = stally.length ? `<div class="panel radio-warn"><p class="note"><b>${esc(stally.join(" and "))} dropped out</b> although the signal is strong. Short dropouts like these usually come from something else on 2.4 GHz (Wi-Fi access points, wireless receivers, USB 3 devices) rather than distance. Try other spots for the Pi and watch the count; it covers the last minute.</p></div>` : "";
+  const weakNote = stallNote + (weakOnes.length ? `<div class="panel radio-warn"><p class="note"><b>Weak signal from ${esc(weakOnes.join(" and "))}.</b> Move the Pi out from behind the TV and out of any metal case, and keep USB 3 cables and drives away from it. Aim for three bars or more.</p></div>` : "");
   const warn = weakNote + adapterHTML() + (S.radio?.warnings || []).map(w => `<div class="panel radio-warn"><p class="note">${esc(w.text)}</p>${w.action === "wifi_off"
     ? `<div style="margin-top:1rem"><button class="btn f" id="bt-wifi-off">Turn Wi-Fi off</button></div>` : ""}</div>`).join("");
   const html = (S.btError ? `<p class="note bad" style="margin-top:1rem">${esc(S.btError)}</p>` : "") + warn;
@@ -1546,7 +1548,7 @@ function paintBT() {
 let btPoll;
 async function refreshBT() {
   if (asleep()) return;
-  try { const d = await api("/api/bt"); S.bt = d.devices; S.scanning = d.scanning; S.radio = d.radio; S.adapter = d.adapter; S.signal = d.signal || {}; S.btError = d.error && !/fallback/i.test(d.error) ? d.error : null; }
+  try { const d = await api("/api/bt"); S.bt = d.devices; S.scanning = d.scanning; S.radio = d.radio; S.adapter = d.adapter; S.signal = d.signal || {}; S.links = d.links || {}; S.btError = d.error && !/fallback/i.test(d.error) ? d.error : null; }
   catch (e) { /* keep the last list */ }
   if (offerData && !offerStillValid()) hideOffer();
   if (S.page === "controllers") paintBT(); else renderStatus();
@@ -1568,11 +1570,20 @@ async function renderBT() {
   sigPoll = setInterval(async () => {
     if (S.page !== "controllers" || asleep()) return clearInterval(sigPoll);
     if (!S.bt.some(d => d.connected)) return;
-    try { S.signal = (await api("/api/bt/signal")).signal || {}; } catch { return; }
+    try { const r = await api("/api/bt/signal"); S.signal = r.signal || {}; S.links = r.links || {}; } catch { return; }
     if (S.page === "controllers") paintBT();
   }, 1500);
 }
 let sigPoll;
+// Dropouts (gaps of 0.2 s or more in a controller's reports) in the last
+// minute: judges a spot by stalls, not just by average strength.
+function linkText(d) {
+  const l = S.links?.[d.mac];
+  if (!l || l.since < 5) return "";
+  if (!l.dropouts_1m) return l.since >= 60 ? " · No dropouts in the last minute" : " · No dropouts so far";
+  const long = l.longest_1m_ms >= 1000 ? `${(l.longest_1m_ms / 1000).toFixed(1)} s` : `${l.longest_1m_ms} ms`;
+  return ` · ${l.dropouts_1m} dropout${l.dropouts_1m === 1 ? "" : "s"} in the last minute (longest ${long})`;
+}
 function signalHTML(d) {
   const g = d.connected && S.signal?.[d.mac];
   if (!g) return "";

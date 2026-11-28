@@ -20,8 +20,20 @@ separate "Consumer Control" device) go to on_volume, in the launcher and
 during games. During a game the bridge grabs just those devices and passes
 every other key on through a virtual copy (uinput), so Moonlight never sees
 the volume keys and doesn't send them to the PC.
+
+Link stalls. A Bluetooth link can go quiet for a moment (interference, a
+power-saving schedule). Button events only come on change, so a press whose
+release is stuck in the stall would stay held, and a held direction would
+keep scrolling. The bridge watches each controller's motion-sensor device,
+which reports continuously while the link works: when it goes silent longer
+than that controller's normal gaps while a button is held, the bridge
+releases its buttons and ignores it until reports flow again, then reads the
+real button state from the kernel (EVIOCGKEY). The same resync runs after
+SYN_DROPPED, so a lost release can't leave a button stuck. The gaps are also
+counted (dropouts per minute, for the Controllers page), during games too.
 """
 
+import collections
 import glob
 import os
 import selectors
@@ -40,6 +52,9 @@ STICK_ON, STICK_OFF = 0.55, 0.35  # hysteresis so a resting stick doesn't chatte
 SKIP_NAMES = ("touchpad", "motion sensors", "consumer control", "system control", "mouse")
 NOT_MEDIA = ("touchpad", "motion sensors", "mouse")
 UINPUT_PHYS = "lantern-uinput"  # our own virtual copies; never picked up again
+STALL_MIN, STALL_MAX = 0.10, 0.40  # silence that counts as a stall: 4x the controller's usual worst gap, within these
+DROPOUT_S = 0.20                    # a gap this long is a dropout on the Controllers page
+LOG_GAP_S = 0.50                    # and this long goes in the log
 BUS_BLUETOOTH, BUS_CEC = 0x05, 0x1E
 VENDOR_FAMILY = {0x054C: "ps"}  # Sony. Everything else gets Xbox-style names.
 
@@ -113,6 +128,9 @@ class Device:
         self.family = VENDOR_FAMILY.get(dev.info.vendor, "xbox")
         self.battery_dir = _battery_dir(dev.path) if kind == "pad" else None
         self.held = set()  # (source, button)
+        self.stalled = False   # its link went quiet: buttons count as released until reports flow again
+        self.dropping = False  # after SYN_DROPPED, until the next SYN_REPORT
+        self.group = InputBridge._group(dev)
         self.last_event = time.monotonic()
         # Live once it has sent a button or stick event. An Xbox controller can
         # get an input device (and battery) while it's still blinking, before
@@ -140,7 +158,70 @@ class Device:
             return None
 
     def buttons(self):
-        return {b for _, b in self.held}
+        return set() if self.stalled else {b for _, b in self.held}
+
+
+class Link:
+    """Report timing of one controller, from a device of it that reports
+    continuously while the link works (the DualSense's motion sensors)."""
+
+    def __init__(self, dev, ident, group, log):
+        self.dev, self.ident, self.group, self.log = dev, ident, group, log
+        self.name = dev.name.replace(" Motion Sensors", "")
+        self.last = None              # kernel time of the latest report
+        self.synced = False           # False across a buffer overrun: that gap isn't known
+        self.gaps = collections.deque(maxlen=500)
+        self.reports = collections.deque()   # kernel times of reports in the last 5 s
+        self.dropouts = collections.deque()  # (kernel time, gap s), last 10 min
+        self.started = time.time()
+
+    def drain(self):
+        """Read everything that arrived. True if at least one report came in."""
+        got = False
+        try:
+            for ev in self.dev.read():
+                if ev.type != E.EV_SYN:
+                    continue
+                if ev.code == E.SYN_DROPPED:
+                    self.synced = False
+                elif ev.code == E.SYN_REPORT:
+                    t = ev.timestamp()
+                    if self.last is not None and self.synced:
+                        self.note_gap(t, t - self.last)
+                    self.last, self.synced, got = t, True, True
+                    self.reports.append(t)
+        except BlockingIOError:
+            pass
+        while self.reports and self.reports[0] < (self.last or 0) - 5:
+            self.reports.popleft()
+        return got
+
+    def note_gap(self, t, g):
+        self.gaps.append(g)
+        if g >= DROPOUT_S:
+            self.dropouts.append((t, g))
+            if g >= LOG_GAP_S:
+                self.log(f"input: {self.name}: no reports for {g * 1000:.0f} ms")
+        while self.dropouts and self.dropouts[0][0] < t - 600:
+            self.dropouts.popleft()
+
+    def threshold(self):
+        if len(self.gaps) < 50:
+            return STALL_MAX
+        worst = sorted(self.gaps)[int(len(self.gaps) * .98)]
+        return min(STALL_MAX, max(STALL_MIN, 4 * worst))
+
+    def silent_for(self, now):
+        return None if self.last is None else now - self.last
+
+    def stats(self, now=None):
+        now = now or time.time()
+        last_min = [g for t, g in self.dropouts if t >= now - 60]
+        silent = self.silent_for(now) or 0
+        return {"rate": round(len(self.reports) / min(5, max(1, now - self.started))) if self.reports else 0,
+                "dropouts_1m": len(last_min) + (1 if silent >= DROPOUT_S else 0),
+                "longest_1m_ms": round(max(last_min + [silent if silent >= DROPOUT_S else 0]) * 1000),
+                "dropouts_10m": len(self.dropouts), "since": round(now - self.started)}
 
 
 class InputBridge:
@@ -169,6 +250,8 @@ class InputBridge:
         #   on_volume(key, repeat): key is "up" | "down" | "mute", from a keyboard
         self.on_volume = None
         self.grabs = {}        # path -> (device, uinput copy), during a game
+        self.links = {}        # path -> Link (motion-sensor devices), also during a game
+        self.link_skip = {}    # path -> ident: not a motion-sensor device
         self.grab_skip = {}  # path -> ident: not a volume-key device, or it couldn't be grabbed
         self.log = lambda msg: print(msg, flush=True)
         # While a game streams, Moonlight gets the controllers to itself: the
@@ -191,7 +274,8 @@ class InputBridge:
             devs = list(self.devices.values())
         now = time.monotonic()
         pads = [{"name": d.name, "mac": d.uniq, "bluetooth": d.bluetooth, "family": d.family,
-                 "battery": d.battery(), "quiet_s": round(now - d.last_event, 1), "live": d.live}
+                 "battery": d.battery(), "quiet_s": round(now - d.last_event, 1), "live": d.live,
+                 "link": self.link_stats(d.uniq)}
                 for d in devs if d.kind == "pad"]
         hint = None
         if not pads and not self.last_family and not self.remembered_family and self.family_hint:
@@ -209,6 +293,14 @@ class InputBridge:
             if not paused:
                 self.warm_until = time.monotonic() + 5  # controllers coming back from the game
             self.log("input: " + ("releasing controllers for the stream" if paused else "taking controllers back"))
+
+    def link_stats(self, mac):
+        """Dropouts of a controller's link, or None if it has nothing that reports continuously."""
+        mac = (mac or "").upper()
+        for link in list(self.links.values()):
+            if mac and link.group.upper() == mac:
+                return link.stats()
+        return None
 
     def has_pad(self, mac):
         mac = mac.upper()
@@ -410,6 +502,92 @@ class InputBridge:
                 return d.held != before
         return False
 
+    # ------------------------------------------------------------ link stalls
+    def _link_scan(self):
+        paths = set(glob.glob("/dev/input/event*"))
+        for path in list(self.links):
+            if path not in paths or self._node_id(path) != self.links[path].ident:
+                link = self.links.pop(path)
+                try:
+                    link.dev.close()
+                except Exception:
+                    pass
+        for path in list(self.link_skip):
+            if path not in paths or self._node_id(path) != self.link_skip[path]:
+                del self.link_skip[path]
+        for path in sorted(paths - set(self.links) - set(self.link_skip)):
+            ident = self._node_id(path)
+            try:
+                dev = evdev.InputDevice(path)
+            except OSError:
+                continue
+            if dev.name.lower().endswith("motion sensors") and dev.phys != UINPUT_PHYS:
+                self.links[path] = Link(dev, ident, self._group(dev), self.log)
+            else:
+                dev.close()
+                self.link_skip[path] = ident
+
+    def _resync(self, d):
+        """Held buttons from the kernel's current state (after a stall or SYN_DROPPED)."""
+        held = set()
+        try:
+            for code in d.dev.active_keys():
+                b = self.keymap.get(code)
+                if b:
+                    held.add(("key", b))
+            for code, neg, pos in ((E.ABS_HAT0X, "left", "right"), (E.ABS_HAT0Y, "up", "down")):
+                try:
+                    v = d.dev.absinfo(code).value
+                except Exception:
+                    continue
+                if v:
+                    held.add(("hat", neg if v < 0 else pos))
+            for code, (center, half) in d.axes.items():
+                v = (d.dev.absinfo(code).value - center) / half
+                neg, pos = ("left", "right") if code == E.ABS_X else ("up", "down")
+                if v < -STICK_ON:
+                    held.add(("stick", neg))
+                elif v > STICK_ON:
+                    held.add(("stick", pos))
+        except OSError:
+            return
+        d.held = held
+
+    def _link_tick(self):
+        """Read the links; release a controller whose link went quiet while it
+        held a button, and take it back when reports flow again. True if the
+        combined button state may have changed."""
+        alive = set()
+        for link in list(self.links.values()):
+            try:
+                if link.drain():
+                    alive.add(link.group)
+            except OSError:
+                pass
+        if self.paused:
+            return False
+        dirty = False
+        now = time.time()
+        by_group = {link.group: link for link in self.links.values()}
+        with self.lock:
+            pads = [d for d in self.devices.values() if d.kind == "pad"]
+        for d in pads:
+            link = by_group.get(d.group)
+            if not link:
+                continue
+            if d.stalled and d.group in alive:
+                d.stalled = False
+                self._resync(d)
+                self.log(f"input: {link.name}: reports again; buttons read fresh")
+                dirty = True
+            elif not d.stalled and d.held:
+                quiet = link.silent_for(now)
+                if quiet is not None and quiet > link.threshold():
+                    d.stalled = True
+                    self.log(f"input: {link.name}: no reports for {quiet * 1000:.0f} ms with a button held; released it")
+                    dirty = True
+        return dirty
+
     # ------------------------------------------------------------ volume keys during a game
     @staticmethod
     def _group(dev):
@@ -503,6 +681,49 @@ class InputBridge:
             except OSError:
                 self._ungrab(path)
 
+    def _read_device(self, path):
+        """Read and handle everything a device sent."""
+        d = self.devices.get(path)
+        if not d:
+            return
+        dirty = False
+        d.last_event = time.monotonic()
+        became_live = False
+        resync = False
+        try:
+            for ev in d.dev.read():
+                if ev.type == E.EV_SYN and ev.code == E.SYN_DROPPED:
+                    d.dropping = True  # events were lost: skip to the next report, then read the state
+                    continue
+                if d.dropping:
+                    if ev.type == E.EV_SYN and ev.code == E.SYN_REPORT:
+                        d.dropping, resync = False, True
+                    continue
+                if not d.live and ev.type in (E.EV_KEY, E.EV_ABS):
+                    d.live = became_live = True
+                dirty |= self._handle(d, ev)
+            if d.stalled and d.kind == "pad":
+                d.stalled, resync = False, True  # its own events prove the link is back
+            if resync and d.kind == "pad":
+                self._resync(d)
+                dirty = True
+        except BlockingIOError:
+            pass
+        except OSError:
+            became_live = False
+            # Unplugged / Bluetooth dropped. Release whatever it held.
+            kind = d.kind
+            self._drop(path)
+            if kind != "remote":
+                self._publish_pads()
+            dirty = True
+        except Exception as e:  # a bug here must not stop controller input for good
+            self.error = f"read: {e!r}"
+        if became_live:
+            self._publish_pads()
+        if dirty:
+            self._recompute()
+
     def run(self):
         if not self.available:
             return
@@ -519,11 +740,14 @@ class InputBridge:
                 if now - last_scan > 1.0:
                     try:
                         self._grab_scan()
+                        self._link_scan()
                     except Exception as e:
                         self.error = f"grab: {e}"
                     last_scan = now
                 try:
-                    self._grab_pump(0.25)
+                    # Links are read at least every 20 ms: their buffers hold well over that.
+                    self._grab_pump(0.02 if self.links else 0.25)
+                    self._link_tick()
                 except Exception as e:
                     self.error = f"grab: {e!r}"
                 continue
@@ -534,38 +758,18 @@ class InputBridge:
             if now - last_scan > 1.0:
                 try:
                     self._scan()
+                    self._link_scan()
                 except Exception as e:  # never let a weird device kill the bridge
                     self.error = f"scan: {e}"
                 last_scan = now
             if not self.devices:
-                time.sleep(1.0)
+                time.sleep(0.02 if self.links else 1.0)
+                self._link_tick()
                 continue
-            for key, _ in self.sel.select(timeout=1.0):
-                path = key.data
-                d = self.devices.get(path)
-                if not d:
-                    continue
-                dirty = False
-                d.last_event = time.monotonic()
-                became_live = False
-                try:
-                    for ev in d.dev.read():
-                        if not d.live and ev.type in (E.EV_KEY, E.EV_ABS):
-                            d.live = became_live = True
-                        dirty |= self._handle(d, ev)
-                except BlockingIOError:
-                    pass
-                except OSError:
-                    became_live = False
-                    # Unplugged / Bluetooth dropped. Release whatever it held.
-                    kind = d.kind
-                    self._drop(path)
-                    if kind != "remote":
-                        self._publish_pads()
-                    dirty = True
-                except Exception as e:  # a bug here must not stop controller input for good
-                    self.error = f"read: {e!r}"
-                if became_live:
-                    self._publish_pads()
-                if dirty:
+            for key, _ in self.sel.select(timeout=0.02 if self.links else 1.0):
+                self._read_device(key.data)
+            try:
+                if self._link_tick():
                     self._recompute()
+            except Exception as e:
+                self.error = f"link: {e!r}"
