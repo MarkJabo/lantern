@@ -4,41 +4,71 @@ Lantern API: a small local server that the TV launcher talks to.
 
 It wraps the stock tools instead of replacing them:
   moonlight-qt   (pair / list / stream)
-  bluetoothctl   (controller pairing)
+  BlueZ          (controller pairing, over D-Bus; see lantern_bt.py)
+  evdev          (controller input for the UI; see lantern_input.py)
   tailscale      (remote play)
   avahi-browse   (finding Sunshine hosts on the LAN)
 
-Standard library only. Binds to 127.0.0.1 so nothing is exposed to the network.
+Standard library only, plus python3-dbus and python3-evdev when present.
+Binds to 127.0.0.1 so nothing is exposed to the network.
 Set LANTERN_MOCK=1 to run without any of those tools (UI development).
 """
 
+import ipaddress
 import json
 import os
+import queue
 import random
 import re
+import selectors
 import shutil
 import signal
 import socket
+import ssl
 import subprocess
+import sys
+import tempfile
 import threading
 import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from lantern_events import hub  # noqa: E402
+import lantern_bt  # noqa: E402
+import lantern_input  # noqa: E402
 
 PORT = int(os.environ.get("LANTERN_PORT", "8737"))
 MOCK = os.environ.get("LANTERN_MOCK") == "1"
 HOME = Path.home()
 STATE_DIR = Path(os.environ.get("LANTERN_STATE", HOME / ".local/state/lantern"))
 CONF_DIR = Path(os.environ.get("LANTERN_CONF", HOME / ".config/lantern"))
-UI_DIR = Path(os.environ.get("LANTERN_UI", Path(__file__).resolve().parent.parent / "ui"))
+APP_DIR = Path(__file__).resolve().parent.parent
+UI_DIR = Path(os.environ.get("LANTERN_UI", APP_DIR / "ui"))
 HOSTS_FILE = CONF_DIR / "hosts.json"
+FORGOTTEN_FILE = CONF_DIR / "forgotten.json"   # hosts the user removed; don't re-import them
 SETTINGS_FILE = CONF_DIR / "settings.json"
 INTENT_KIND = STATE_DIR / "intent.kind"
 INTENT_ARGV = STATE_DIR / "intent.argv"
 MOONLIGHT = os.environ.get("LANTERN_MOONLIGHT", "moonlight-qt")
+MOONLIGHT_CONF = Path(os.environ.get("LANTERN_MOONLIGHT_CONF",
+                                     HOME / ".config/Moonlight Game Streaming Project/Moonlight.conf"))
+PRIV = "/usr/local/lib/lantern/lantern-priv"
+REPO = "MarkJabo/lantern"
+UPDATE_LOG = Path("/run/lantern/update.log")
 
 STATE_DIR.mkdir(parents=True, exist_ok=True)
 CONF_DIR.mkdir(parents=True, exist_ok=True)
+if MOCK:
+    UPDATE_LOG = STATE_DIR / "update.log"
+
+
+def log(msg):
+    print(msg, flush=True)
+
 
 # ---------------------------------------------------------------- settings
 # Each setting maps to a moonlight-qt command line flag. Flags the installed
@@ -164,7 +194,164 @@ def stream_flags(settings):
     return flags
 
 
+# ---------------------------------------------------------------- Moonlight's own config
+# Moonlight keeps its client identity and hosts in a QSettings INI file. We
+# read it (never write it) to learn which hosts Moonlight knows about and to
+# borrow the client certificate for checking pairing status.
+_QESC = {"n": "\n", "r": "\r", "t": "\t", "0": "\0", "a": "\a", "b": "\b", "f": "\f", "v": "\v"}
+
+
+def qsettings_value(v):
+    v = v.strip()
+    if len(v) >= 2 and v[0] == '"' and v[-1] == '"':
+        v = v[1:-1]
+    m = re.match(r"^@ByteArray\((.*)\)$", v, re.S)
+    s = m.group(1) if m else v
+    out, i = [], 0
+    while i < len(s):
+        c = s[i]
+        if c == "\\" and i + 1 < len(s):
+            n = s[i + 1]
+            if n == "x":
+                j = i + 2
+                while j < len(s) and j < i + 6 and s[j] in "0123456789abcdefABCDEF":
+                    j += 1
+                out.append(chr(int(s[i + 2:j] or "0", 16)))
+                i = j
+                continue
+            out.append(_QESC.get(n, n))
+            i += 2
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+_mlconf = {"mtime": None, "data": None}
+
+
+def moonlight_conf():
+    """{'cert': pem, 'key': pem, 'uniqueid': str, 'hosts': [...]}, cached by mtime."""
+    try:
+        mtime = MOONLIGHT_CONF.stat().st_mtime
+    except OSError:
+        return {"cert": None, "key": None, "uniqueid": None, "hosts": []}
+    if _mlconf["mtime"] == mtime:
+        return _mlconf["data"]
+    general, hosts, section = {}, {}, None
+    for line in MOONLIGHT_CONF.read_text(errors="replace").splitlines():
+        if line.startswith("["):
+            section = line.strip("[]")
+            continue
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        if section == "General":
+            general[k] = v
+        elif section == "hosts":
+            m = re.match(r"^(\d+)\\(\w+)$", k)
+            if m:
+                hosts.setdefault(int(m.group(1)), {})[m.group(2)] = v
+    out = []
+    for _, h in sorted(hosts.items()):
+        srv = qsettings_value(h.get("srvcert", ""))
+        out.append({"uuid": qsettings_value(h.get("uuid", "")), "name": qsettings_value(h.get("hostname", "")),
+                    "manual": qsettings_value(h.get("manualaddress", "")),
+                    "local": qsettings_value(h.get("localaddress", "")),
+                    "remote": qsettings_value(h.get("remoteaddress", "")),
+                    "has_cert": "BEGIN CERTIFICATE" in srv})
+    data = {"cert": qsettings_value(general["certificate"]) if "certificate" in general else None,
+            "key": qsettings_value(general["key"]) if "key" in general else None,
+            "uniqueid": qsettings_value(general.get("uniqueid", "")) or "0123456789ABCDEF",
+            "hosts": out}
+    _mlconf.update(mtime=mtime, data=data)
+    return data
+
+
+_client_ctx = {"key": None, "ctx": None}
+
+
+def client_ssl_context():
+    """TLS context presenting Moonlight's client certificate, or None before Moonlight made one."""
+    conf = moonlight_conf()
+    if not conf["cert"] or not conf["key"]:
+        return None
+    ident = (conf["cert"], conf["key"])
+    if _client_ctx["key"] == ident:
+        return _client_ctx["ctx"]
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE  # hosts use self-signed certs; we only want to know if they accept *us*
+    with tempfile.TemporaryDirectory() as d:
+        cf, kf = Path(d, "c.pem"), Path(d, "k.pem")
+        cf.write_text(conf["cert"])
+        kf.touch(mode=0o600)
+        kf.write_text(conf["key"])
+        ctx.load_cert_chain(str(cf), str(kf))
+    _client_ctx.update(key=ident, ctx=ctx)
+    return ctx
+
+
+def _http_host(address):
+    return f"[{address}]" if ":" in address and not address.startswith("[") else address
+
+
+def serverinfo(address, timeout=1.5):
+    """Unauthenticated GameStream serverinfo over HTTP (Sunshine and Apollo answer it). dict or None."""
+    try:
+        with urllib.request.urlopen(f"http://{_http_host(address)}:47989/serverinfo", timeout=timeout) as r:
+            xml = r.read(65536).decode(errors="replace")
+    except Exception:
+        return None
+    if "<root" not in xml:
+        return None
+
+    def tag(t):
+        m = re.search(rf"<{t}>([^<]*)</{t}>", xml)
+        return m.group(1).strip() if m else ""
+    return {"hostname": tag("hostname"), "uuid": tag("uniqueid"), "state": tag("state"),
+            "version": tag("appversion"), "mac": tag("mac")}
+
+
+def is_paired(address, timeout=2.0):
+    """Ask the host itself over HTTPS with Moonlight's client cert.
+
+    True: it accepts us. False: it answered but doesn't know us (401). None: can't tell.
+    This is the only reliable test: Moonlight stores the server cert early in
+    the handshake, so a cert in Moonlight.conf doesn't prove pairing finished.
+    """
+    ctx = client_ssl_context()
+    if ctx is None:
+        return False
+    uid = moonlight_conf()["uniqueid"]
+    try:
+        with urllib.request.urlopen(f"https://{_http_host(address)}:47984/serverinfo?uniqueid={uid}",
+                                    context=ctx, timeout=timeout) as r:
+            xml = r.read(65536).decode(errors="replace")
+    except ssl.SSLError:
+        return False
+    except Exception:
+        return None
+    m = re.search(r'status_code="(\d+)"', xml)
+    if m and m.group(1) == "401":
+        return False
+    if m and m.group(1) != "200":
+        return None
+    ps = re.search(r"<PairStatus>(\d)</PairStatus>", xml)
+    return ps.group(1) == "1" if ps else True
+
+
+def tcp_open(address, port, timeout=1.0):
+    try:
+        with socket.create_connection((address, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 # ---------------------------------------------------------------- hosts
+HOSTS_LOCK = threading.RLock()
+
 
 def load_hosts():
     return read_json(HOSTS_FILE, [])
@@ -174,15 +361,157 @@ def save_hosts(hosts):
     write_json(HOSTS_FILE, hosts)
 
 
-def host_online(address, port=47989, timeout=0.6):
-    """Sunshine / GameStream listens on 47989. A quick TCP probe is enough."""
+def host_id(name, address):
+    return re.sub(r"[^a-z0-9]+", "-", (name or address).lower()).strip("-") or address
+
+
+def remember_host(address, name, uuid=None):
+    with HOSTS_LOCK:
+        hosts = load_hosts()
+        for h in hosts:
+            if h["address"] == address or (uuid and h.get("uuid") == uuid):
+                changed = False
+                if uuid and h.get("uuid") != uuid:
+                    h["uuid"] = uuid
+                    changed = True
+                if h["address"] != address:
+                    h["address"] = address
+                    changed = True
+                if changed:
+                    save_hosts(hosts)
+                break
+        else:
+            entry = {"id": host_id(name, address), "name": name or address, "address": address}
+            if uuid:
+                entry["uuid"] = uuid
+            hosts.append(entry)
+            save_hosts(hosts)
+        forgotten = read_json(FORGOTTEN_FILE, [])
+        keep = [f for f in forgotten if f not in (address, uuid)]
+        if keep != forgotten:
+            write_json(FORGOTTEN_FILE, keep)
+    STATUS.poke()
+
+
+def forget_host(address):
+    with HOSTS_LOCK:
+        hosts = load_hosts()
+        gone = [h for h in hosts if h["address"] == address]
+        save_hosts([h for h in hosts if h["address"] != address])
+        forgotten = read_json(FORGOTTEN_FILE, [])
+        for h in gone:
+            for v in (h["address"], h.get("uuid")):
+                if v and v not in forgotten:
+                    forgotten.append(v)
+        write_json(FORGOTTEN_FILE, forgotten)
+
+
+def import_moonlight_hosts():
+    """Add hosts Moonlight knows (paired via classic Moonlight, or a pairing we
+    missed) to hosts.json, unless the user removed them in Lantern."""
     if MOCK:
-        return address != "10.0.0.99"
+        return
     try:
-        with socket.create_connection((address, port), timeout=timeout):
-            return True
-    except OSError:
-        return False
+        conf = moonlight_conf()
+    except Exception as e:
+        log(f"moonlight.conf: {e}")
+        return
+    with HOSTS_LOCK:
+        hosts = load_hosts()
+        forgotten = set(read_json(FORGOTTEN_FILE, []))
+        known = {h["address"] for h in hosts} | {h.get("uuid") for h in hosts if h.get("uuid")}
+        added = False
+        for mh in conf["hosts"]:
+            if not mh["has_cert"]:
+                continue
+            addrs = {a for a in (mh["manual"], mh["local"]) if a}
+            if not addrs or (addrs | {mh["uuid"]}) & (known | forgotten):
+                continue
+            address = mh["manual"] or mh["local"]
+            entry = {"id": host_id(mh["name"], address), "name": mh["name"] or address, "address": address}
+            if mh["uuid"]:
+                entry["uuid"] = mh["uuid"]
+            hosts.append(entry)
+            known |= addrs | {mh["uuid"]}
+            added = True
+            log(f"imported host {entry['name']} ({address}) from Moonlight")
+        if added:
+            save_hosts(hosts)
+    if added:
+        STATUS.poke()
+
+
+class HostStatus(threading.Thread):
+    """Checks every saved host in the background every few seconds, so
+    /api/state never waits on the network."""
+
+    INTERVAL = 5
+
+    def __init__(self):
+        super().__init__(daemon=True, name="host-status")
+        self.cache = {}  # address -> {"online", "paired", "hostname", "checked"}
+        self.wake = threading.Event()
+        self.pool = ThreadPoolExecutor(max_workers=8)
+
+    def poke(self):
+        self.wake.set()
+
+    def get(self, address):
+        return self.cache.get(address)
+
+    def check(self, address):
+        if MOCK:
+            online = address != "10.0.0.99"
+            return {"online": online, "paired": True if online else None, "hostname": None, "checked": time.time()}
+        info = serverinfo(address, 1.5)
+        online = info is not None or tcp_open(address, 47984, 1.0)
+        paired = is_paired(address) if online else None
+        return {"online": online, "paired": paired, "hostname": (info or {}).get("hostname"),
+                "uuid": (info or {}).get("uuid"), "checked": time.time()}
+
+    def run(self):
+        while True:
+            try:
+                import_moonlight_hosts()
+                hosts = load_hosts()
+                addrs = [h["address"] for h in hosts]
+                results = dict(zip(addrs, self.pool.map(self.check, addrs)))
+                changed = any((self.cache.get(a) or {}).get(k) != r.get(k)
+                              for a, r in results.items() for k in ("online", "paired"))
+                # Hosts added by typing an IP get their real name once we hear from them.
+                with HOSTS_LOCK:
+                    fresh = load_hosts()
+                    renamed = False
+                    for h in fresh:
+                        r = results.get(h["address"]) or {}
+                        if h.get("name") == h["address"] and r.get("hostname"):
+                            h["name"] = r["hostname"]
+                            renamed = True
+                        if r.get("uuid") and not h.get("uuid"):
+                            h["uuid"] = r["uuid"]
+                            renamed = True
+                    if renamed:
+                        save_hosts(fresh)
+                        changed = True
+                self.cache = results
+                if changed:
+                    hub.publish("hosts", {"hosts": hosts_with_status()})
+            except Exception as e:
+                log(f"host status: {e}")
+            self.wake.wait(self.INTERVAL)
+            self.wake.clear()
+
+
+STATUS = HostStatus()
+
+
+def hosts_with_status():
+    out = []
+    for h in load_hosts():
+        st = STATUS.get(h["address"])
+        out.append(dict(h, online=st["online"] if st else None, paired=st["paired"] if st else None,
+                        checked=bool(st)))
+    return out
 
 
 def list_apps(address):
@@ -190,161 +519,254 @@ def list_apps(address):
         time.sleep(0.4)
         return ["Desktop", "Steam Big Picture", "Elden Ring", "Hades II", "Balatro",
                 "Cyberpunk 2077", "Hollow Knight: Silksong", "Forza Horizon 5", "Outer Wilds"]
-    code, out = run([MOONLIGHT, "list", address, "--csv"], timeout=20, env_extra=QT_HEADLESS)
+    # Plain `list`, one app per line. (`list --csv` in Moonlight 6.2 hangs after
+    # printing and ignores SIGTERM, which made every game list take 20 s.)
+    code, out = run([MOONLIGHT, "list", address], timeout=15, env_extra=QT_HEADLESS)
+    lines = [ln.strip() for ln in out.splitlines()
+             if ln.strip() and not re.match(r"^\d\d:\d\d:\d\d - ", ln) and not ln.lower().startswith(("qt.", "qt "))]
     if code != 0:
-        code, out = run([MOONLIGHT, "list", address], timeout=20, env_extra=QT_HEADLESS)
-    if code != 0:
-        raise RuntimeError(out.strip()[-300:] or "Could not reach host")
+        raise RuntimeError((lines[-1] if lines else "Could not reach host")[-300:])
     apps = []
-    for line in out.splitlines():
-        line = line.strip()
-        if not line or line.lower().startswith(("name,", "qt ", "warning", "error")) or " - " in line[:12]:
-            continue
-        name = line.split(",")[0].strip().strip('"') if "," in line else line
-        if name and name not in apps:
+    for name in lines:
+        if name not in apps:
             apps.append(name)
     return apps
 
 
-# Pairing runs in the background: we pick the PIN, show it on the TV, and the
-# user types it into Sunshine's web page. moonlight-qt exits when it's done.
-PAIR = {"proc": None, "pin": None, "address": None, "status": "idle", "message": ""}
+# ---------------------------------------------------------------- host pairing
+# `moonlight-qt pair` reports its result only through a Qt dialog that waits
+# for a click, so under QT_QPA_PLATFORM=offscreen it never prints a result and
+# never exits. Instead we watch from outside: while it runs we ask the host
+# (HTTPS + Moonlight's client cert) whether it accepts us yet. The moment it
+# does, pairing is done; we stop the process and save the host.
+PAIR = {"proc": None, "pin": None, "address": None, "name": None, "status": "idle", "message": "", "log": []}
 PAIR_LOCK = threading.Lock()
+PAIR_TIMEOUT = 180
+
+
+def _pair_finish(proc, status, message=""):
+    if PAIR["proc"] is not proc and proc is not None:
+        return
+    PAIR["status"], PAIR["message"] = status, message
+    if proc is not None and proc.poll() is None:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except Exception:
+            proc.kill()
+    hub.publish("pair", {k: PAIR[k] for k in ("address", "status", "message")})
 
 
 def start_pair(address, name):
     with PAIR_LOCK:
-        if PAIR["proc"] and PAIR["proc"].poll() is None:
-            PAIR["proc"].kill()
-        pin = f"{random.randint(0, 9999):04d}"
-        PAIR.update(pin=pin, address=address, status="waiting", message="", proc=None)
+        old = PAIR["proc"]
+        if old and old.poll() is None:
+            PAIR["proc"] = None
+            try:
+                os.killpg(old.pid, signal.SIGTERM)
+            except Exception:
+                old.kill()
+        PAIR.update(pin=None, address=address, name=name, status="checking", message="", proc=None, log=[])
         if MOCK:
+            pin = f"{random.randint(0, 9999):04d}"
+            PAIR.update(pin=pin, status="waiting")
+
             def fake():
                 time.sleep(6)
                 PAIR["status"] = "paired"
-                _remember_host(address, name)
+                remember_host(address, name)
             threading.Thread(target=fake, daemon=True).start()
-            return pin
+            return {"pin": pin}
+        # Already paired (e.g. via classic Moonlight)? Then there's nothing to do.
+        info = serverinfo(address, 2.0)
+        if info and is_paired(address) is True:
+            remember_host(address, info.get("hostname") or name, info.get("uuid"))
+            PAIR.update(status="paired", message="Already paired")
+            return {"pin": None, "already": True}
+        if info and info.get("hostname") and (not name or name == address):
+            name = info["hostname"]
+            PAIR["name"] = name
+        pin = f"{random.randint(0, 9999):04d}"
         env = dict(os.environ, **QT_HEADLESS)
-        PAIR["proc"] = subprocess.Popen([MOONLIGHT, "pair", address, "--pin", pin],
-                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                        text=True, env=env)
+        proc = subprocess.Popen([MOONLIGHT, "pair", address, "--pin", pin],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                env=env, start_new_session=True)
+        PAIR.update(pin=pin, status="waiting", proc=proc)
+        uuid = (info or {}).get("uuid")
+        threading.Thread(target=_pair_reader, args=(proc,), daemon=True).start()
+        threading.Thread(target=_pair_watch, args=(proc, address, name, uuid), daemon=True).start()
+        return {"pin": pin, "name": name}
 
-        def watch(proc=PAIR["proc"]):
-            out, _ = proc.communicate()
+
+def _pair_reader(proc):
+    """Stream moonlight-qt's log line by line; it's the only clue to failures."""
+    with open(STATE_DIR / "pair.log", "w") as f:
+        for line in proc.stdout:
+            line = line.rstrip()
+            if "Sent WoL packet" in line:
+                continue
+            f.write(line + "\n")
+            f.flush()
             if PAIR["proc"] is not proc:
-                return
-            low = (out or "").lower()
-            if proc.returncode == 0 or "already paired" in low or "successfully" in low:
-                PAIR["status"] = "paired"
-                _remember_host(address, name)
+                continue
+            PAIR["log"] = (PAIR["log"] + [line])[-40:]
+            low = line.lower()
+            if "pairing with server generation" in low:
+                PAIR["reached"] = True
+            # On a wrong PIN (or a cancel in Sunshine) Moonlight unpairs to clean up.
+            if "/unpair?" in low:
+                _pair_finish(proc, "failed", "The PIN didn't match, or pairing was cancelled on the PC. Try again.")
+            elif "failed to" in low and "pair" in low and "operationcancelederror" not in low:
+                PAIR["last_error"] = line.split(" - ", 1)[-1][:200]
+
+
+def _pair_watch(proc, address, name, uuid):
+    PAIR["reached"] = False
+    PAIR["last_error"] = None
+    started = time.time()
+    while PAIR["proc"] is proc and PAIR["status"] == "waiting":
+        time.sleep(1.0)
+        if PAIR["proc"] is not proc or PAIR["status"] != "waiting":
+            return
+        if is_paired(address, timeout=1.5) is True:
+            remember_host(address, name, uuid)
+            log(f"paired with {name} ({address})")
+            _pair_finish(proc, "paired")
+            return
+        if proc.poll() is not None:
+            time.sleep(0.5)
+            if is_paired(address, timeout=2) is True:
+                remember_host(address, name, uuid)
+                _pair_finish(proc, "paired")
             else:
-                PAIR["status"] = "failed"
-                PAIR["message"] = (out or "").strip()[-300:]
-        threading.Thread(target=watch, daemon=True).start()
-        return pin
+                _pair_finish(proc, "failed", PAIR.get("last_error") or "Moonlight stopped before pairing finished.")
+            return
+        waited = time.time() - started
+        if waited > 15 and not PAIR.get("reached"):
+            _pair_finish(proc, "failed", f"Couldn't reach {address}. Check that the PC is on and Sunshine is running.")
+            return
+        if waited > PAIR_TIMEOUT:
+            _pair_finish(proc, "failed", "Timed out waiting for the PIN. Try again when you're at your PC.")
+            return
 
 
-def _remember_host(address, name):
-    hosts = load_hosts()
-    if not any(h["address"] == address for h in hosts):
-        hosts.append({"id": re.sub(r"[^a-z0-9]+", "-", (name or address).lower()).strip("-") or address,
-                      "name": name or address, "address": address})
-        save_hosts(hosts)
+def cancel_pair():
+    with PAIR_LOCK:
+        proc = PAIR["proc"]
+        if proc:
+            _pair_finish(proc, "idle")
+        PAIR["proc"] = None
 
 
 # ---------------------------------------------------------------- discovery
 
-def discover():
-    """Sunshine hosts on the LAN (mDNS) plus Tailscale peers."""
+def local_networks():
+    """The IPv4 networks this machine is on (not loopback / Tailscale)."""
+    nets = []
+    code, out = run(["ip", "-4", "-o", "addr", "show", "scope", "global"], timeout=3)
+    for m in re.finditer(r"\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)", out):
+        iface, ip, prefix = m.group(1), m.group(2), int(m.group(3))
+        if iface.startswith(("tailscale", "docker", "veth", "br-", "virbr")):
+            continue
+        try:
+            net = ipaddress.ip_network(f"{ip}/{max(prefix, 22)}", strict=False)
+        except ValueError:
+            continue
+        if net.is_private and net not in [n for n, _ in nets]:
+            nets.append((net, ip))
+    return nets
+
+
+def scan_subnet(budget=2.2):
+    """Find GameStream hosts by trying TCP 47989 on every address of our own
+    /24 (up to /22). Non-blocking connects, so the whole sweep takes ~1s."""
+    candidates = []
+    mine = set()
+    for net, ip in local_networks():
+        mine.add(ip)
+        candidates += [str(h) for h in net.hosts()]
+    candidates = [c for c in dict.fromkeys(candidates) if c not in mine]
+    if not candidates:
+        return []
+    start = time.monotonic()
+    deadline = start + budget * 0.55
+    open_hosts = []
+    batch = 256  # stay under the default 1024 file-descriptor limit
+    for i in range(0, len(candidates), batch):
+        if time.monotonic() >= deadline:
+            break
+        sel = selectors.DefaultSelector()
+        socks = []
+        for addr in candidates[i:i + batch]:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.setblocking(False)
+            try:
+                s.connect_ex((addr, 47989))
+            except OSError:
+                s.close()
+                continue
+            sel.register(s, selectors.EVENT_WRITE, addr)
+            socks.append(s)
+        chunk_end = min(deadline, time.monotonic() + 0.45)
+        while sel.get_map() and time.monotonic() < chunk_end:
+            for key, _ in sel.select(timeout=max(0.01, chunk_end - time.monotonic())):
+                s = key.fileobj
+                if s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) == 0:
+                    open_hosts.append(key.data)
+                sel.unregister(s)
+        for s in socks:
+            s.close()
+        sel.close()
     found = []
-    if MOCK:
-        return [{"name": "GAMING-PC", "address": "192.168.1.40", "via": "lan"},
-                {"name": "studio-rig", "address": "100.101.4.22", "via": "tailscale", "online": True}]
-    code, out = run(["avahi-browse", "-rpt", "_nvstream._tcp"], timeout=6)
+    remaining = max(0.6, budget - (time.monotonic() - start))
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        for addr, info in zip(open_hosts, pool.map(lambda a: serverinfo(a, min(1.2, remaining)), open_hosts)):
+            if info:
+                found.append({"name": info["hostname"] or addr, "address": addr, "via": "lan",
+                              "uuid": info["uuid"]})
+    return found
+
+
+def mdns_hosts():
+    code, out = run(["avahi-browse", "-rpt", "_nvstream._tcp"], timeout=3)
+    found = []
     for line in out.splitlines():
         parts = line.split(";")
         if parts[0] == "=" and len(parts) > 7 and parts[2] == "IPv4":
             entry = {"name": parts[3], "address": parts[7], "via": "lan"}
             if entry not in found:
                 found.append(entry)
-    ts = tailscale_status()
-    for p in ts.get("peers", []):
-        if p.get("ip"):
-            found.append({"name": p["name"], "address": p["ip"], "via": "tailscale",
-                          "online": p.get("online", False), "os": p.get("os", "")})
     return found
 
 
-# ---------------------------------------------------------------- bluetooth
-CONTROLLER_HINTS = ("controller", "dualsense", "dualshock", "xbox", "gamepad", "joy-con",
-                    "pro controller", "8bitdo", "stadia", "joystick")
-
-BT_SCAN = {"until": 0}
-
-
-def bt_devices():
+def discover():
+    """Sunshine hosts on the LAN (mDNS + a quick subnet sweep) plus Tailscale peers. ~3s max."""
     if MOCK:
-        return [
-            {"mac": "AA:BB:CC:00:11:22", "name": "DualSense Wireless Controller", "paired": True,
-             "connected": True, "controller": True, "battery": 80},
-            {"mac": "AA:BB:CC:00:11:33", "name": "Xbox Wireless Controller", "paired": True,
-             "connected": False, "controller": True},
-            {"mac": "AA:BB:CC:00:11:44", "name": "Wireless Controller", "paired": False,
-             "connected": False, "controller": True},
-        ]
-    _, all_out = run(["bluetoothctl", "devices"], timeout=5)
-    _, paired_out = run(["bluetoothctl", "devices", "Paired"], timeout=5)
-    paired = set(re.findall(r"Device ([0-9A-F:]{17})", paired_out))
-    devices = []
-    for mac, name in re.findall(r"Device ([0-9A-F:]{17}) (.+)", all_out):
-        # Unnamed devices show their MAC as the name; they're noise in a TV UI.
-        if name.replace("-", ":") == mac:
+        time.sleep(0.8)
+        return [{"name": "GAMING-PC", "address": "192.168.1.40", "via": "lan"},
+                {"name": "studio-rig", "address": "100.101.4.22", "via": "tailscale", "online": True}]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f_mdns = pool.submit(mdns_hosts)
+        f_scan = pool.submit(scan_subnet)
+        f_ts = pool.submit(tailscale_status)
+        results = {}
+        for name, f in (("mdns", f_mdns), ("scan", f_scan), ("ts", f_ts)):
+            try:
+                results[name] = f.result(timeout=4)
+            except Exception as e:
+                log(f"discover/{name}: {e}")
+                results[name] = [] if name != "ts" else {}
+    found, seen = [], set()
+    # The sweep has the real hostname and uuid; mDNS fills in anything the sweep missed.
+    for e in results["scan"] + results["mdns"]:
+        if e["address"] in seen:
             continue
-        _, info = run(["bluetoothctl", "info", mac], timeout=5)
-        connected = "Connected: yes" in info
-        is_pad = any(h in name.lower() for h in CONTROLLER_HINTS) or "Icon: input-gaming" in info
-        bat = re.search(r"Battery Percentage: 0x[0-9a-f]+ \((\d+)\)", info)
-        devices.append({"mac": mac, "name": name.strip(), "paired": mac in paired or "Paired: yes" in info,
-                        "connected": connected, "controller": is_pad,
-                        "battery": int(bat.group(1)) if bat else None})
-    devices.sort(key=lambda d: (not d["connected"], not d["paired"], not d["controller"], d["name"]))
-    return devices
-
-
-def bt_scan(seconds=20):
-    BT_SCAN["until"] = time.time() + seconds
-    if MOCK:
-        return
-    run(["bluetoothctl", "power", "on"], timeout=5)
-    subprocess.Popen(["bluetoothctl", "--timeout", str(seconds), "scan", "on"],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-
-def bt_pair(mac):
-    if MOCK:
-        time.sleep(1.5)
-        return True, "Paired"
-    if not re.fullmatch(r"[0-9A-F:]{17}", mac):
-        return False, "Bad address"
-    # NoInputNoOutput is what game controllers expect ("just works" pairing).
-    script = f"agent NoInputNoOutput\ndefault-agent\npair {mac}\n"
-    code, out = run(["bluetoothctl", "--timeout", "20"], timeout=25, input_text=script)
-    ok = "Pairing successful" in out or "AlreadyExists" in out
-    if not ok:
-        return False, (out.strip().splitlines() or ["Pairing failed"])[-1]
-    run(["bluetoothctl", "trust", mac], timeout=5)
-    run(["bluetoothctl", "connect", mac], timeout=15)
-    return True, "Paired"
-
-
-def bt_simple(verb, mac):
-    if MOCK:
-        return True, verb
-    if not re.fullmatch(r"[0-9A-F:]{17}", mac) or verb not in ("connect", "disconnect", "remove"):
-        return False, "Bad request"
-    code, out = run(["bluetoothctl", verb, mac], timeout=15)
-    return code == 0, out.strip().splitlines()[-1] if out.strip() else verb
+        seen.add(e["address"])
+        found.append(e)
+    for p in results["ts"].get("peers", []):
+        if p.get("ip") and p["ip"] not in seen:
+            found.append({"name": p["name"], "address": p["ip"], "via": "tailscale",
+                          "online": p.get("online", False), "os": p.get("os", "")})
+    return found
 
 
 # ---------------------------------------------------------------- tailscale
@@ -362,19 +784,20 @@ def tailscale_status():
     try:
         data = json.loads(out)
     except Exception:
-        return {"installed": True, "state": "Stopped", "peers": []}
+        return {"installed": True, "state": "Stopped", "peers": [], "login_url": TS_LOGIN["url"]}
+    # Signed out, Tailscale reports `null` for most lists; treat every one as optional.
     self_ = data.get("Self") or {}
     peers = []
     for p in (data.get("Peer") or {}).values():
-        ips = [ip for ip in p.get("TailscaleIPs", []) if "." in ip]
-        peers.append({"name": p.get("HostName") or p.get("DNSName", "").split(".")[0],
+        ips = [ip for ip in (p.get("TailscaleIPs") or []) if "." in ip]
+        peers.append({"name": p.get("HostName") or (p.get("DNSName") or "").split(".")[0] or "?",
                       "ip": ips[0] if ips else None, "online": bool(p.get("Online")),
-                      "os": p.get("OS", "")})
+                      "os": p.get("OS") or ""})
     peers.sort(key=lambda p: (not p["online"], p["name"].lower()))
-    ips = [ip for ip in self_.get("TailscaleIPs", []) if "." in ip]
-    return {"installed": True, "state": data.get("BackendState", "Unknown"),
+    ips = [ip for ip in (self_.get("TailscaleIPs") or []) if "." in ip]
+    return {"installed": True, "state": data.get("BackendState") or "Unknown",
             "ip": ips[0] if ips else None, "name": self_.get("HostName"),
-            "peers": peers, "login_url": TS_LOGIN["url"]}
+            "peers": peers, "login_url": TS_LOGIN["url"] or data.get("AuthURL") or None}
 
 
 def tailscale_login():
@@ -412,6 +835,90 @@ def qr_svg(text):
     return out if code == 0 else ""
 
 
+# ---------------------------------------------------------------- updates
+
+def installed_version():
+    ver = (APP_DIR / "VERSION").read_text().strip() if (APP_DIR / "VERSION").exists() else "dev"
+    commit = (APP_DIR / "COMMIT").read_text().strip() if (APP_DIR / "COMMIT").exists() else ""
+    if not commit and (APP_DIR / ".git").exists():
+        _, out = run(["git", "-C", str(APP_DIR), "rev-parse", "HEAD"], timeout=3)
+        commit = out.strip() if re.fullmatch(r"[0-9a-f]{40}", out.strip()) else ""
+    return ver, commit
+
+
+_latest = {"at": 0, "data": None}
+
+
+def latest_version(force=False):
+    if not force and _latest["data"] and time.time() - _latest["at"] < 600:
+        return _latest["data"]
+    if MOCK:
+        data = {"version": "0.2.1", "commit": "f00dfacecafe0000000000000000000000000000", "error": None}
+    else:
+        data = {"version": None, "commit": None, "error": None}
+        try:
+            req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/commits/main",
+                                         headers={"Accept": "application/vnd.github.sha",
+                                                  "User-Agent": "lantern-updater"})
+            with urllib.request.urlopen(req, timeout=6) as r:
+                sha = r.read(100).decode().strip()
+            if re.fullmatch(r"[0-9a-f]{40}", sha):
+                data["commit"] = sha
+        except Exception as e:
+            code, out = run(["git", "ls-remote", f"https://github.com/{REPO}.git", "refs/heads/main"], timeout=8)
+            m = re.match(r"([0-9a-f]{40})", out)
+            if m:
+                data["commit"] = m.group(1)
+            else:
+                data["error"] = f"Couldn't reach GitHub ({e.__class__.__name__})"
+        if data["commit"]:
+            try:
+                with urllib.request.urlopen(
+                        f"https://raw.githubusercontent.com/{REPO}/{data['commit']}/VERSION", timeout=6) as r:
+                    data["version"] = r.read(64).decode().strip()
+            except Exception:
+                pass
+    _latest.update(at=time.time(), data=data)
+    return data
+
+
+def update_state():
+    lines = []
+    try:
+        lines = UPDATE_LOG.read_text(errors="replace").splitlines()[-30:]
+    except OSError:
+        pass
+    state = "idle"
+    for ln in lines:
+        if ln.startswith("STEP "):
+            state = "running"
+        elif ln.startswith("DONE"):
+            state = "done"
+        elif ln.startswith("FAIL"):
+            state = "failed"
+    steps = [ln[5:] for ln in lines if ln.startswith("STEP ")]
+    fail = next((ln[5:] for ln in reversed(lines) if ln.startswith("FAIL ")), "")
+    return {"state": state, "step": steps[-1] if steps else "", "message": fail, "log": lines[-8:]}
+
+
+def start_update():
+    if MOCK:
+        def fake():
+            UPDATE_LOG.parent.mkdir(parents=True, exist_ok=True)
+            with open(UPDATE_LOG, "w") as f:
+                for s in ("Checking for the latest version", "Downloading", "Installing files", "Restarting"):
+                    f.write(f"STEP {s}\n")
+                    f.flush()
+                    time.sleep(1.2)
+                f.write("DONE mock\n")
+        threading.Thread(target=fake, daemon=True).start()
+        return True, "started"
+    code, out = run(["sudo", "-n", PRIV, "update"], timeout=20)
+    if code != 0:
+        return False, out.strip().splitlines()[-1] if out.strip() else "Update couldn't start"
+    return True, "started"
+
+
 # ---------------------------------------------------------------- session control
 
 def desktop_available():
@@ -440,18 +947,23 @@ def system_info():
         s.close()
     except Exception:
         pass
-    wired = False
+    wired = wifi = False
     try:
         for iface in Path("/sys/class/net").iterdir():
-            if iface.name.startswith(("eth", "en")) and (iface / "operstate").read_text().strip() == "up":
+            up = (iface / "operstate").read_text().strip() == "up"
+            if iface.name.startswith(("eth", "en")) and up:
                 wired = True
+            if iface.name.startswith("wl") and up:
+                wifi = True
     except Exception:
         pass
     if MOCK:
         wired = True
-    return {"hostname": hostname, "ip": ip, "wired": wired, "desktop": desktop_available(),
+    ver, commit = installed_version()
+    return {"hostname": hostname, "ip": ip, "wired": wired, "wifi": wifi, "desktop": desktop_available(),
             "moonlight": MOCK or bool(shutil.which(MOONLIGHT)),
-            "pin_pairing": "--pin" in supported_pair_flags()}
+            "pin_pairing": "--pin" in supported_pair_flags(),
+            "version": ver, "commit": commit[:7]}
 
 
 _pair_flags = None
@@ -468,10 +980,27 @@ def supported_pair_flags():
     return _pair_flags
 
 
+# ---------------------------------------------------------------- bluetooth + input
+INPUT = lantern_input.InputBridge(hub, mock=MOCK)
+if MOCK:
+    BT = lantern_bt.MockBT(hub)
+else:
+    BT = lantern_bt.BlueZ(hub, INPUT, log=log)
+
+
+def start_bluetooth():
+    global BT
+    if MOCK:
+        return
+    if not BT.start():
+        log(f"bluetooth: {BT.error}; falling back to bluetoothctl")
+        BT = lantern_bt.BluetoothCtl(hub, INPUT, log=log)
+
+
 # ---------------------------------------------------------------- http
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "Lantern/1.0"
+    server_version = "Lantern/2"
 
     def log_message(self, fmt, *args):
         pass
@@ -494,35 +1023,70 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
-    def do_GET(self):
-        path = self.path.split("?")[0]
+    def events(self):
+        """Server-Sent Events: controller input, Bluetooth changes, host status."""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        q = hub.subscribe()
         try:
+            hello = {"input": INPUT.status(), "hosts": hosts_with_status()}
+            self.wfile.write(f"event: hello\ndata: {json.dumps(hello)}\n\n".encode())
+            self.wfile.flush()
+            while True:
+                try:
+                    msg = q.get(timeout=15)
+                except queue.Empty:
+                    msg = b": keepalive\n\n"
+                self.wfile.write(msg)
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            hub.unsubscribe(q)
+
+    def do_GET(self):
+        url = urlparse(self.path)
+        path, qs = url.path, parse_qs(url.query)
+        try:
+            if path == "/api/events":
+                return self.events()
             if path == "/api/state":
-                hosts = load_hosts()
-                for h in hosts:
-                    h["online"] = host_online(h["address"])
-                return self.send_json({"hosts": hosts, "system": system_info(),
-                                       "settings": load_settings(), "schema": SETTINGS_SCHEMA})
+                return self.send_json({"hosts": hosts_with_status(), "system": system_info(),
+                                       "settings": load_settings(), "schema": SETTINGS_SCHEMA,
+                                       "input": INPUT.status()})
             if path == "/api/apps":
-                from urllib.parse import parse_qs, urlparse
-                address = parse_qs(urlparse(self.path).query).get("address", [""])[0]
+                address = qs.get("address", [""])[0]
                 try:
                     return self.send_json({"apps": list_apps(address)})
                 except RuntimeError as e:
                     return self.send_json({"apps": [], "error": str(e)}, 502)
             if path == "/api/pair":
-                return self.send_json({k: PAIR[k] for k in ("pin", "address", "status", "message")})
+                return self.send_json({k: PAIR[k] for k in ("pin", "address", "name", "status", "message")})
             if path == "/api/discover":
                 return self.send_json({"hosts": discover()})
             if path == "/api/bt":
-                return self.send_json({"devices": bt_devices(), "scanning": time.time() < BT_SCAN["until"]})
+                return self.send_json({"devices": BT.devices(), "scanning": BT.scanning(),
+                                       "error": getattr(BT, "error", None), "pair": BT.pair_status()})
+            if path == "/api/bt/pair":
+                return self.send_json(BT.pair_status())
             if path == "/api/tailscale":
                 st = tailscale_status()
                 if st.get("login_url"):
                     st["qr"] = qr_svg(st["login_url"])
                 return self.send_json(st)
+            if path == "/api/update":
+                ver, commit = installed_version()
+                latest = latest_version(force=qs.get("refresh", ["0"])[0] == "1")
+                avail = bool(latest.get("commit") and commit and latest["commit"] != commit) or \
+                    bool(latest.get("commit") and not commit)
+                return self.send_json({"version": ver, "commit": commit, "latest": latest,
+                                       "available": avail, **update_state()})
             return self.serve_static(path)
         except Exception as e:  # keep the UI alive no matter what
+            log(f"GET {path}: {e!r}")
             return self.send_json({"error": str(e)}, 500)
 
     def do_POST(self):
@@ -562,26 +1126,31 @@ class Handler(BaseHTTPRequestHandler):
                 address = str(b.get("address", "")).strip()
                 if not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]{1,253}", address):
                     return self.send_json({"error": "That doesn't look like an address"}, 400)
-                pin = start_pair(address, str(b.get("name") or address)[:40])
-                return self.send_json({"pin": pin})
+                return self.send_json(start_pair(address, str(b.get("name") or address)[:40]))
+            if path == "/api/hosts/pair/cancel":
+                cancel_pair()
+                return self.send_json({"ok": True})
             if path == "/api/hosts/remove":
-                save_hosts([h for h in load_hosts() if h["address"] != b.get("address")])
+                forget_host(b.get("address"))
                 return self.send_json({"ok": True})
             if path == "/api/hosts/rename":
-                hosts = load_hosts()
-                for h in hosts:
-                    if h["address"] == b.get("address"):
-                        h["name"] = str(b.get("name", h["name"]))[:40]
-                save_hosts(hosts)
+                with HOSTS_LOCK:
+                    hosts = load_hosts()
+                    for h in hosts:
+                        if h["address"] == b.get("address"):
+                            h["name"] = str(b.get("name", h["name"]))[:40]
+                    save_hosts(hosts)
                 return self.send_json({"ok": True})
             if path == "/api/bt/scan":
-                bt_scan()
+                BT.start_scan(30)
                 return self.send_json({"ok": True})
             if path == "/api/bt/pair":
-                ok, msg = bt_pair(b.get("mac", ""))
-                return self.send_json({"ok": ok, "message": msg}, 200 if ok else 500)
+                try:
+                    return self.send_json(BT.start_pair(b.get("mac", "")))
+                except (ValueError, RuntimeError) as e:
+                    return self.send_json({"error": str(e)}, 400)
             if path in ("/api/bt/connect", "/api/bt/disconnect", "/api/bt/remove"):
-                ok, msg = bt_simple(path.rsplit("/", 1)[1], b.get("mac", ""))
+                ok, msg = BT.simple(path.rsplit("/", 1)[1], b.get("mac", ""))
                 return self.send_json({"ok": ok, "message": msg}, 200 if ok else 500)
             if path == "/api/tailscale/login":
                 url = tailscale_login()
@@ -590,8 +1159,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not MOCK:
                     run(["tailscale", "logout"], timeout=10)
                 return self.send_json({"ok": True})
+            if path == "/api/update":
+                ok, msg = start_update()
+                return self.send_json({"ok": ok, "message": msg}, 200 if ok else 500)
             return self.send_json({"error": "Not found"}, 404)
         except Exception as e:
+            log(f"POST {path}: {e!r}")
             return self.send_json({"error": str(e)}, 500)
 
     def serve_static(self, path):
@@ -605,6 +1178,7 @@ class Handler(BaseHTTPRequestHandler):
         data = target.read_bytes()
         self.send_response(200)
         self.send_header("Content-Type", types.get(target.suffix, "application/octet-stream"))
+        self.send_header("Cache-Control", "no-cache")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
@@ -612,9 +1186,15 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
-    threading.Thread(target=supported_flags, daemon=True).start()  # warm the cache
+    threading.Thread(target=supported_flags, daemon=True).start()  # warm the caches
+    threading.Thread(target=supported_pair_flags, daemon=True).start()
+    start_bluetooth()
+    INPUT.start()
+    STATUS.start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    print(f"Lantern API on http://127.0.0.1:{PORT} (mock={MOCK})", flush=True)
+    srv.daemon_threads = True
+    log(f"Lantern API on http://127.0.0.1:{PORT} (mock={MOCK}, bt={BT.__class__.__name__}, "
+        f"input={'evdev' if INPUT.available else INPUT.error})")
     srv.serve_forever()
 
 
