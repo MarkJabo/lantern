@@ -361,7 +361,7 @@ install_lantern() {
   as_root rm -rf "$DEST/lib" "$DEST/ui"
   as_root cp -r "$SRC/lib" "$SRC/ui" "$DEST/"
   as_root cp "$SRC/uninstall.sh" "$SRC/VERSION" "$DEST/"
-  as_root chmod 755 "$DEST/lib/lantern-session" "$DEST/lib/lantern-api.py" "$DEST/uninstall.sh"
+  as_root chmod 755 "$DEST/lib/lantern-session" "$DEST/lib/lantern-api.py" "$DEST/lib/lantern-splash.py" "$DEST/uninstall.sh"
   as_root install -o root -g root -m 755 "$SRC/lib/lantern-priv" /usr/local/lib/lantern/lantern-priv
   as_root install -o root -g root -m 755 "$SRC/lib/lantern" /usr/local/bin/lantern
 

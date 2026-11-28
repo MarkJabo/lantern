@@ -26,6 +26,19 @@ wait_for_display() {
   log "display connected"
 }
 
+# Lantern's splash on the bare framebuffer, for the moments between the
+# launcher and Moonlight's picture (and back), instead of a black console.
+SPLASH="$HOME/.cache/lantern/splash.raw"
+HERE="$(cd "$(dirname "$0")" && pwd)"
+show_splash() {
+  [ -w /dev/fb0 ] || return 0
+  printf '\033[?25l\033[2J' >/dev/tty1 2>/dev/null  # no blinking cursor or old text
+  if [ ! -s "$SPLASH" ] || [ "$SPLASH" -ot "$HERE/lantern-splash.py" ]; then
+    python3 "$HERE/lantern-splash.py" "$SPLASH" 2>>"$STATE/session.log" || return 0
+  fi
+  cat "$SPLASH" >/dev/fb0 2>/dev/null || true
+}
+
 BROWSER="$(command -v chromium || command -v chromium-browser)"
 if [ -z "$BROWSER" ]; then log "no chromium found"; exit 1; fi
 
@@ -54,9 +67,19 @@ while true; do
   if [ -f "$HOME/.config/lantern/chromium-flags" ]; then
     mapfile -t EXTRA < <(grep -v '^\s*\(#\|$\)' "$HOME/.config/lantern/chromium-flags")
   fi
+  # Optional environment for cage itself (wlroots variables, CAGE_ARGS), for
+  # troubleshooting: ~/.config/lantern/cage.env, shell syntax.
+  CAGE_ARGS="-s"
+  if [ -f "$HOME/.config/lantern/cage.env" ]; then
+    set -a
+    # shellcheck source=/dev/null
+    . "$HOME/.config/lantern/cage.env"
+    set +a
+  fi
+  read -ra cage_args <<<"$CAGE_ARGS"
   # GPU compositing and rasterization are already on here (Raspberry Pi OS's
   # /etc/chromium.d enables them; ANGLE on V3D), so no GPU flags are needed.
-  cage -s -- "$BROWSER" \
+  cage "${cage_args[@]}" -- "$BROWSER" \
     --kiosk --app="$URL" \
     --ozone-platform=wayland \
     --user-data-dir="$HOME/.local/share/lantern/chromium" \
@@ -77,9 +100,11 @@ while true; do
       argv=()
       mapfile -d '' -t argv <"$STATE/intent.argv"
       mode "$kind"
+      show_splash
       # Clean environment for KMS: no Wayland/X left over from the kiosk.
       env -u WAYLAND_DISPLAY -u DISPLAY "${argv[@]}" >>"$STATE/moonlight.log" 2>&1
       log "moonlight exited ($?)"
+      show_splash
       ;;
     desktop|shell|reboot|poweroff)
       sudo -n "$PRIV" "$kind"
