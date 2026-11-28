@@ -12,6 +12,10 @@ PRIV="/usr/local/lib/lantern/lantern-priv"
 URL="http://127.0.0.1:8737/"
 mkdir -p "$STATE"
 log() { echo "$(date '+%F %T') $*" >>"$STATE/session.log"; }
+# What's on screen right now, for the API's idle/sleep logic:
+#   launcher | stream | moonlight (classic UI) | off (desktop / terminal)
+mode() { echo "$1" >"$STATE/mode"; }
+trap 'mode off' EXIT
 
 BROWSER="$(command -v chromium || command -v chromium-browser)"
 if [ -z "$BROWSER" ]; then log "no chromium found"; exit 1; fi
@@ -38,6 +42,7 @@ while true; do
     mv -f "$STATE/kiosk.log" "$STATE/kiosk.log.old"
   fi
 
+  mode launcher
   # GPU compositing and rasterization are already on here (Raspberry Pi OS's
   # /etc/chromium.d enables them; ANGLE on V3D), so no GPU flags are needed.
   cage -s -- "$BROWSER" \
@@ -60,6 +65,7 @@ while true; do
       fails=0
       argv=()
       mapfile -d '' -t argv <"$STATE/intent.argv"
+      mode "$kind"
       # Clean environment for KMS: no Wayland/X left over from the kiosk.
       env -u WAYLAND_DISPLAY -u DISPLAY "${argv[@]}" >>"$STATE/moonlight.log" 2>&1
       log "moonlight exited ($?)"
