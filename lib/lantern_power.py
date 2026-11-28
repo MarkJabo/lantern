@@ -97,7 +97,8 @@ class Power:
             self.log(f"cec: switching the TV to Lantern ({why or 'wake'})")
             self.last_tv_on = time.time()
             self.claimed = True  # we just made ourselves the TV's active input
-            threading.Thread(target=self.cec.tv_on, daemon=True).start()
+            audio = bool(self.settings().get("standby_all", True))
+            threading.Thread(target=self.cec.tv_on, kwargs={"audio": audio}, daemon=True).start()
 
     def wake(self, reason="", switch_input=None):
         with self.lock:
@@ -138,7 +139,9 @@ class Power:
             if src and la not in (0, 5) and src != self.cec.phys:
                 self.log(f"power: not turning the TV off, another device ({src}) is on screen")
                 return
-        self.cec.tv_off()
+        everything = bool(self.settings().get("standby_all", True))
+        self.log("cec: standby " + ("for every HDMI device" if everything else "for the TV"))
+        self.cec.tv_off(everything=everything)
 
     def set_timer(self, minutes):
         with self.lock:

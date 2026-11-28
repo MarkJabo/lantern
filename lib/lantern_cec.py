@@ -89,8 +89,10 @@ class CEC:
             return self.register()
         return True
 
-    def tv_on(self):
-        """Wake the TV and make Lantern its active input."""
+    def tv_on(self, audio=True):
+        """Wake the TV and make Lantern its active input. With audio, also ask
+        the audio system (a soundbar or receiver on HDMI ARC) to turn on and
+        play the TV's sound, so it comes back after a broadcast standby."""
         if self.mock:
             self.tv_power = "on"
             return True
@@ -105,15 +107,24 @@ class CEC:
         else:
             self.last_error = "The TV didn't respond to HDMI-CEC"
             self.log(f"cec: tv_on: {out1.strip()[-200:]} {out2.strip()[-200:]}")
+        if audio:
+            # Logical address 5 is the audio system. No soundbar: a harmless NACK.
+            code, out = self._run(*self._d(), "--to", "5", "--system-audio-mode-request",
+                                  f"phys-addr={self.phys}")
+            if code == 0 and "NACK" not in out:
+                self.log("cec: asked the audio system to turn on")
         return ok
 
-    def tv_off(self):
+    def tv_off(self, everything=True):
+        """Standby. everything=True broadcasts it, so every HDMI device on the
+        bus (a soundbar on ARC, say) turns off too, the way streaming boxes do;
+        otherwise only the TV."""
         if self.mock:
             self.tv_power = "standby"
             return True
         if not self._ensure():
             return False
-        code, out = self._run(*self._d(), "--to", "0", "--standby")
+        code, out = self._run(*self._d(), "--to", "15" if everything else "0", "--standby")
         ok = code == 0 and "NACK" not in out
         if ok:
             self.tv_power = "standby"
@@ -135,6 +146,14 @@ class CEC:
         code, out = self._run(*self._d(), "--to", "15", "--request-active-source", timeout=5)
         m = re.search(r"Received from [^(]*\((\d+)\).*?ACTIVE_SOURCE.*?phys-addr:\s*([0-9a-f.]+)", out, re.S)
         return (m.group(2), int(m.group(1))) if m else (None, None)
+
+    def device_power(self, la):
+        """Power status of any device on the bus, e.g. 5 for the audio system."""
+        if self.mock or not self._ensure():
+            return None
+        code, out = self._run(*self._d(), "--to", str(la), "--give-device-power-status", timeout=5)
+        m = re.search(r"pwr-state:\s*(\w[\w-]*)", out)
+        return m.group(1) if m else None
 
     def query_power(self):
         """Ask the TV whether it's on. Updates and returns self.tv_power."""

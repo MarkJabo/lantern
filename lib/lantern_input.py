@@ -105,6 +105,7 @@ class Device:
         self.family = VENDOR_FAMILY.get(dev.info.vendor, "xbox")
         self.battery_dir = _battery_dir(dev.path) if kind == "pad" else None
         self.held = set()  # (source, button)
+        self.last_event = time.monotonic()
         self.axes = {}
         if kind == "pad":
             for code in (E.ABS_X, E.ABS_Y):
@@ -152,6 +153,7 @@ class InputBridge:
         #   on_activity(kind, button): any key press from any device we watch
         self.gate = None
         self.on_activity = None
+        self.log = lambda msg: print(msg, flush=True)
         if self.available:
             self.keymap = _key_map()
             self.remotemap = _remote_map()
@@ -163,8 +165,10 @@ class InputBridge:
     def status(self):
         with self.lock:
             devs = list(self.devices.values())
+        now = time.monotonic()
         pads = [{"name": d.name, "mac": d.uniq, "bluetooth": d.bluetooth, "family": d.family,
-                 "battery": d.battery()} for d in devs if d.kind == "pad"]
+                 "battery": d.battery(), "quiet_s": round(now - d.last_event, 1)}
+                for d in devs if d.kind == "pad"]
         hint = None
         if not pads and not self.last_family and not self.remembered_family and self.family_hint:
             try:
@@ -247,6 +251,7 @@ class InputBridge:
                 self.devices[path] = d
             if kind == "pad":
                 self.remembered_family = d.family
+                self.log(f"input: controller added: {d.name} ({path})")
             self.sel.register(dev.fd, selectors.EVENT_READ, path)
             if kind != "remote":
                 changed = True
@@ -259,6 +264,8 @@ class InputBridge:
             d = self.devices.pop(path, None)
         if not d:
             return
+        if d.kind == "pad":
+            self.log(f"input: controller removed: {d.name} ({path})")
         try:
             self.sel.unregister(d.dev.fd)
         except Exception:
@@ -362,6 +369,7 @@ class InputBridge:
                 if not d:
                     continue
                 dirty = False
+                d.last_event = time.monotonic()
                 try:
                     for ev in d.dev.read():
                         dirty |= self._handle(d, ev)

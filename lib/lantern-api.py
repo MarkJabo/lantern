@@ -130,6 +130,9 @@ SETTINGS_SCHEMA = [
      "hint": "Turns the TV off and dims Lantern when nobody's used it for a while. Never during a game. Press any button to wake it."},
     {"group": "Screen and power", "key": "cec", "label": "Control the TV (HDMI-CEC)", "type": "bool", "default": True,
      "hint": "Turns the TV on and switches to Lantern when you pick up a controller, and turns it off when Lantern sleeps."},
+    {"group": "Screen and power", "key": "standby_all", "label": "Turn off all HDMI devices on sleep", "type": "bool",
+     "default": True,
+     "hint": "When Lantern sleeps, a soundbar or receiver on the TV turns off too, and comes back on when Lantern wakes. Turn this off to only switch off the TV."},
     {"group": "Updates", "key": "auto_update", "label": "Automatic updates", "type": "bool", "default": True,
      "hint": "Installs Lantern updates while it's asleep. Never while you're using it."},
 ]
@@ -1212,6 +1215,7 @@ def start_bluetooth():
 
 CEC = lantern_cec.CEC(log=log, mock=MOCK)
 POWER = lantern_power.Power(hub, CEC, STATE_DIR, load_settings, log=log)
+INPUT.log = log
 INPUT.gate = POWER.gate
 INPUT.on_activity = POWER.on_activity
 INPUT.family_hint = lambda: lantern_input.family_from_names(
