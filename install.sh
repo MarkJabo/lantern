@@ -308,11 +308,17 @@ PY
 }
 
 install_xpadneo() {
-  if dkms status 2>/dev/null | grep -q xpadneo; then
+  # dkms lives in /usr/sbin, so ask through sudo (which has it on its PATH).
+  if as_root dkms status 2>/dev/null | grep -qE "xpadneo.*installed"; then
     echo "Already installed"
     INSTALLED+=("xpadneo (Xbox controller driver)")
     return 0
   fi
+  # A failed attempt can leave a half-registered DKMS entry behind; clear it.
+  local v
+  for v in $(as_root dkms status 2>/dev/null | sed -n 's#^hid-xpadneo/\([^,: ]*\).*#\1#p'); do
+    as_root dkms remove "hid-xpadneo/$v" --all || true
+  done
   local hdr_ok=0 tmp
   as_root apt-get install "${APT_OPTS[@]}" "linux-headers-$(uname -r)" && hdr_ok=1
   [ $hdr_ok = 0 ] && as_root apt-get install "${APT_OPTS[@]}" linux-headers-rpi-2712 && hdr_ok=1
@@ -320,14 +326,17 @@ install_xpadneo() {
     SKIPPED+=("xpadneo: no kernel headers for $(uname -r). Xbox controllers still work, without rumble.")
     return 0
   fi
-  tmp="$(mktemp -d)"
-  if git clone -q --depth 1 https://github.com/atar-axis/xpadneo.git "$tmp/xpadneo" && \
-     (cd "$tmp/xpadneo" && as_root ./install.sh); then
+  # xpadneo's installer runs `git describe` as root, so the checkout must
+  # have its tags (no --depth 1) and be owned by root (git refuses a checkout
+  # owned by someone else). A partial clone keeps the download small.
+  tmp="$(as_root mktemp -d)"
+  if as_root git clone -q --filter=blob:none https://github.com/atar-axis/xpadneo.git "$tmp/xpadneo" && \
+     as_root bash -c "cd '$tmp/xpadneo' && ./install.sh"; then
     INSTALLED+=("xpadneo (Xbox controller driver)")
   else
     SKIPPED+=("xpadneo: didn't build. Xbox controllers still work, without rumble. Details in $LOG")
   fi
-  rm -rf "$tmp"
+  as_root rm -rf "$tmp"
 }
 
 install_tailscale() {
@@ -475,7 +484,8 @@ fi
 # Restart so the new groups and boot settings take effect. Any key cancels.
 if [ -t 0 ]; then
   for i in $(seq 10 -1 1); do
-    printf '\r  Restarting in %2d seconds. Press any key to cancel. ' "$i"
+    unit=seconds; [ "$i" = 1 ] && unit=second
+    printf '\r  Restarting in %2d %s. Press any key to cancel. ' "$i" "$unit"
     if read -r -s -n 1 -t 1; then
       printf '\r%60s\r' ""
       echo "  Restart cancelled. Restart later with: sudo reboot"
