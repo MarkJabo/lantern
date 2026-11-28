@@ -7,6 +7,11 @@ case "${1:-}" in
   restart)  sudo systemctl restart lantern-api lantern-session ;;
   version)  echo "Lantern $(cat /opt/lantern/VERSION 2>/dev/null || echo unknown) ($(cut -c1-7 /opt/lantern/COMMIT 2>/dev/null || echo "?"))" ;;
   update)
+    # Updating restarts the launcher (and sometimes Bluetooth): never mid-game.
+    if [ "$(cat "$HOME/.local/state/lantern/mode" 2>/dev/null)" = stream ] && [ "${2:-}" != "--force" ]; then
+      echo "A game is streaming. Run this again when it ends (or add --force)." >&2
+      exit 1
+    fi
     sudo -n "$PRIV" update || exit 1
     # Follow the progress log until the update reports DONE or FAIL.
     LOG=/run/lantern/update.log
