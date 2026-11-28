@@ -1,3 +1,9 @@
 __pycache__/
 *.pyc
 *.zip
+# Local development / mock-mode data (LANTERN_CONF / LANTERN_STATE pointed into
+# the repo). Real settings, hosts, pairings and logs live only on the Pi.
+/.dev/
+/conf/
+/state/
+*.local.json
