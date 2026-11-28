@@ -26,15 +26,15 @@ class ScanSchedule(unittest.TestCase):
         self.assertFalse(sched("moonlight")[0])  # classic Moonlight UI / streaming from it
         self.assertFalse(sched("off")[0])        # desktop or terminal
 
-    def test_rare_while_a_controller_is_in_use(self):
-        allowed, mode, (on, period) = sched(pads=1, someone=True)
-        self.assertTrue(allowed)
+    def test_no_background_scans_while_a_controller_is_in_use(self):
+        allowed, mode, duty = sched(pads=1, someone=True)
+        self.assertTrue(allowed)   # a Scan the user starts on the Controllers page still runs
         self.assertEqual(mode, "offer")
-        self.assertGreaterEqual(period, 300)
-        self.assertLessEqual(on / period, 0.03)
+        self.assertIsNone(duty)    # but nothing in the background
 
-    def test_often_on_the_controllers_page(self):
-        self.assertEqual(sched(pads=1, someone=True, watching=True)[2], (8, 24))
+    def test_gentle_on_the_controllers_page(self):
+        on, period = sched(pads=1, someone=True, watching=True)[2]
+        self.assertLessEqual(on / period, 0.2)
 
     def test_often_when_no_controller_is_connected(self):
         self.assertEqual(sched(pads=0, someone=False), (True, "auto", (10, 25)))

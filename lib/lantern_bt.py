@@ -98,15 +98,18 @@ def offer_candidate(dev, seen, now, recently_paired):
 def scan_schedule(screen, asleep, has_paired_controller, pads, someone_connected, watching):
     """When background discovery may run, how often, and what it does.
 
-    Discovery shares the radio with connected controllers and adds input lag
-    and jitter while it runs, so:
-      screen != "launcher" (a game is streaming)  -> never
+    Discovery shares the Pi's radio with connected controllers. Measured on a
+    Pi 5 with a DualSense: while discovering, its reports drop from ~88/s to
+    ~15/s and the median gap grows from 6 ms to 66 ms. So:
+      screen != "launcher" (a game is streaming)  -> never, not even a user's scan
       asleep with a controller paired             -> never
       no controller connected                     -> often (10/25 s auto-pair, 8/24 s offer)
-      a controller connected                      -> rarely (8 s every 5 min), or often while
-                                                     the Controllers page / setup is open
-    Returns (allowed, mode, (seconds_on, period)); mode "auto" pairs by
-    itself, "offer" only offers (a controller or keyboard is connected)."""
+      a controller connected                      -> no background scans, except a gentle
+                                                     6/30 s while the Controllers page or
+                                                     setup is open (Scan still works there)
+    Returns (allowed, mode, duty). allowed=False stops every scan; duty=None
+    means no background scans but leaves a user's Scan alone. mode "auto"
+    pairs by itself, "offer" only offers (a controller or keyboard is connected)."""
     if screen != "launcher":
         return False, None, None
     if asleep and has_paired_controller:
@@ -114,7 +117,7 @@ def scan_schedule(screen, asleep, has_paired_controller, pads, someone_connected
     mode = "offer" if someone_connected else "auto"
     if pads == 0:
         return True, mode, (10, 25) if mode == "auto" else (8, 24)
-    return True, mode, (8, 24) if watching else (8, 300)
+    return True, mode, (6, 30) if watching else None
 
 
 def offer_payload(mac, name, pads_connected):
@@ -560,7 +563,7 @@ class BlueZ:
         without anyone pressing Scan. How often is decided by the policy hook
         (see scan_schedule): never during a stream, rarely while a controller
         is in use, often when none is connected."""
-        last_scan = 0
+        last_scan = time.time() - 20  # first scan a few seconds after start, not instantly
         while True:
             time.sleep(1)
             try:
@@ -577,10 +580,11 @@ class BlueZ:
                         self.user_scan_until = 0
                         self.stop_scan()
                     continue
-                dur, period = duty
-                if now - last_scan >= period and not self.scanning():
-                    self.start_scan(dur, background=True)
-                    last_scan = now
+                if duty:
+                    dur, period = duty
+                    if now - last_scan >= period and not self.scanning():
+                        self.start_scan(dur, background=True)
+                        last_scan = now
                 for mac, name in self._candidates():
                     if mode == "auto" and self.fails.get(mac, 0) < 3:
                         self.log(f"bluetooth: auto-pairing {name}")
