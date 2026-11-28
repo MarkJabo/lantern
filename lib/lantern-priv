@@ -61,6 +61,7 @@ do_update() {
   # Runs inside its own transient systemd unit (see the `update` verb), so
   # restarting lantern-api, which usually asked for the update, can't kill it.
   set -o pipefail
+  mkdir -p "$LOG_DIR"  # /run is emptied at boot
   exec >>"$LOG" 2>&1
   trap 'echo "FAIL ${FAIL_MSG:-unexpected error (line $LINENO)}"' ERR
   set -e
