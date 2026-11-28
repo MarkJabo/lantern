@@ -67,6 +67,9 @@ while true; do
   if [ -f "$HOME/.config/lantern/chromium-flags" ]; then
     mapfile -t EXTRA < <(grep -v '^\s*\(#\|$\)' "$HOME/.config/lantern/chromium-flags")
   fi
+  # Each Chromium run leaves an empty singleton folder in /tmp; no kiosk is
+  # running at this point, so clear the old ones.
+  find /tmp -maxdepth 1 -name 'org.chromium.Chromium.*' -user "$(id -u)" -exec rm -rf {} + 2>/dev/null || true
   # GPU compositing and rasterization are already on here (Raspberry Pi OS's
   # /etc/chromium.d enables them; ANGLE on V3D), so no GPU flags are needed.
   # Optional environment for cage itself (wlroots variables, CAGE_ARGS), for
