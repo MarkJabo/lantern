@@ -867,7 +867,12 @@ class BlueZ:
                 except Exception:
                     pass
                 self._wait(lambda: not self._dev(mac), 5)
-                if not self._wait(lambda: bool(self._dev(mac)), 10):
+                # BlueZ forgets the device entirely; a fresh inquiry finds it again
+                # within a second or two (an ongoing one can take a full cycle).
+                self.stop_scan()
+                time.sleep(0.3)
+                self.start_scan(30)
+                if not self._wait(lambda: bool(self._dev(mac)), STEP_LIMIT):
                     raise PairError(f"{name} left pairing mode.", again)
             # Inquiry scanning interferes with paging; stop it before pairing.
             self.stop_scan()
@@ -921,6 +926,7 @@ class BlueZ:
                                                     "to reconnect."))
             job.name = name
             job.state, job.step, job.message = "paired", "Done", f"{name} is paired"
+            self.log(f"bluetooth: paired {name} ({mac}) in {int(time.time() - job.started)} s")
             self.fails.pop(mac, None)
         except Exception as e:
             job.state = "failed"
