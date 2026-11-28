@@ -400,6 +400,14 @@ install_lantern() {
   # video: HDMI-CEC (/dev/cec*).
   as_root usermod -aG input,video,render,audio,bluetooth "$USER_NAME"
 
+  # Volume keys: during a game the input bridge holds back a keyboard's
+  # volume keys and passes every other key on through a virtual copy, which
+  # needs /dev/uinput. Same group that can already read /dev/input.
+  local rule='KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"'
+  echo "$rule" | as_root tee /etc/udev/rules.d/60-lantern-uinput.rules >/dev/null
+  as_root udevadm control --reload-rules || true
+  if [ -e /dev/uinput ]; then as_root chgrp input /dev/uinput && as_root chmod 660 /dev/uinput; fi
+
   for unit in lantern-api lantern-session; do
     sed "s/__USER__/$USER_NAME/" "$SRC/systemd/$unit.service" | as_root tee "/etc/systemd/system/$unit.service" >/dev/null
   done

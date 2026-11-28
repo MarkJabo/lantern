@@ -46,13 +46,16 @@ Buttons on screen are shown as glyphs that match what's in your hand: PlayStatio
 |---|---|---|---|
 | D-pad / left stick | D-pad / left stick | Arrows | Move |
 | A | Cross | Enter | Select |
-| B | Circle | Esc | Back |
+| B | Circle | Esc | Back (pressed again and again, it always ends on the Play shelf) |
 | Y | Triangle | Y | Game menu (on a game): favorite, game settings, resume / quit |
 | LB / RB | L1 / R1 | [ / ] | Switch tabs |
 | Menu | Options | | Power menu |
 | View | Create | | Pair the controller that wants to connect |
 | Xbox button | PS button | | Switch the TV to Lantern |
 | Hold Menu + View + LB + RB | Hold Options + Create + L1 + R1 | | Leave a game |
+| | | Volume keys | Volume (also during games) |
+
+**Back** closes what's open, then moves to the page's tab, then to the Play tab, then to the game you were on. Moving up from the top of a list goes to that page's own tab; moving down from the bottom of a list goes back to its top.
 
 ## Frame rate and your TV
 
@@ -68,13 +71,18 @@ On a game, press Y / Triangle and choose **Game settings** to set resolution, fr
 
 - **Running games.** If a game is still running on the PC (you left the stream, or started it elsewhere), its tile says *Running* and the top of the screen says so, with **Resume** and **Quit game**. Quitting asks first. Starting a different game while one runs asks whether to quit the running one.
 - **Game art.** Each game shows the cover your PC has for it. If the PC only has a placeholder, Lantern looks for the game's vertical cover on Steam and then, if you add a free key, on SteamGridDB (**Settings → More → SteamGridDB key**; get one at steamgriddb.com under Preferences → API). The key is stored only on the Pi, in `~/.config/lantern/secrets.json`. Covers are cached in `~/.cache/lantern/art`. Games without a cover get generated art. Turn lookups off with **Download game art**, or look everything up again with **Settings → More → Refresh game art**.
-- **Sorting and favorites.** The Sort chip above the games switches between Recently played, Most played, A–Z and Z–A (also in Settings). Mark favorites from the game menu (Y / Triangle); they always come first, with a star. Play counts and last-played times are kept on the Pi only, in `~/.config/lantern/library.json`.
+- **Sorting and favorites.** The Sort chip above the games switches between Recently played, Most played, A–Z and Z–A (also in Settings). Mark favorites from the game menu (Y / Triangle); they always come first, with a star. The **All** and **★ Favorites** chips above the shelf show every game or only favorites, and Lantern opens to the view you chose last. Play counts and last-played times are kept on the Pi only, in `~/.config/lantern/library.json`.
 - **Mouse.** A Bluetooth or USB mouse works too: hovering a game or row selects it, clicking opens it, the wheel or a click-and-drag scrolls the games (a drag never starts a game), and right-click or the mouse's back button goes back.
 - **Interface size** (Settings): standard, large (default) or larger text and buttons.
 - **Clock** (Settings): 12-hour (default) or 24-hour.
 - **Reduce motion** (Settings, off by default) stops the slow glow behind the home screen and the drifting colours on the focused tile. Both pause on their own while Lantern sleeps or a game is streaming.
 
 When you come back from a game, focus lands on the game you just left.
+
+## Sound
+
+- **Volume.** If your soundbar or receiver on the TV's HDMI ARC port takes HDMI-CEC volume commands, Lantern turns it up and down the way a streaming box does, reads back the level it reports, and keeps the Pi's own HDMI output at 100%. Otherwise it sets the Pi's HDMI output. Change it in **Settings → Audio → Volume**, from the **Volume** row at the top of the Power menu, or with a keyboard's volume and mute keys, which work during games too and never reach your PC. A small indicator shows the level on the home screen. New installs start the Pi's output at 100%.
+- **UI sounds.** Soft, short tones when you move, select, go back, open a menu, start a game, and when a controller connects or disconnects, synthesized in the browser (no sound files). Holding a direction thins them out and turns them down instead of rattling. They never play during a game or while Lantern sleeps. **Settings → Sounds** turns them on or off and sets their volume and style (Warm wood, Soft glass or Muted synth); **Settings → More → UI sounds** plays every sound so you can choose.
 
 ## TV, sleep and wake
 
@@ -133,6 +141,7 @@ Everything personal stays on the Pi: PCs, settings and per-game settings in `~/.
 - Black screen or no HEVC: set Video codec to H.264 in Settings, then check `~/.local/state/lantern/moonlight.log`
 - No sound: check that the TV is the audio output in classic Moonlight's settings (Settings → More)
 - Controller works on the home screen but not in games, on a Vibepollo PC: if the host has its *DualSense USB audio and haptics* component installed, its DualSense emulation goes through that component's USB device, which can fail to appear (its log says *Composite DualSense did not enumerate*). Its waveform haptics need a Moonlight client that supports them, which stock Moonlight doesn't. Either disable *USBip 3.X Emulated Host Controller* in the PC's Device Manager and set the gamepad type to *Vibepollo Virtual Gamepad (automatic)* (`gamepad = vhf`: a DualSense for PlayStation controllers, an Xbox Series pad for the rest), or use DS4 for everything (`gamepad = vhf_ds4`).
+- Volume keys change the PC's volume during a game: the input bridge needs `/dev/uinput` (the installer adds `/etc/udev/rules.d/60-lantern-uinput.rules`); `lantern logs` says when it can't hold the keys back.
 - Controllers drop out: with a network cable plugged in, turn Wi-Fi off. The Pi's Wi-Fi and Bluetooth share one radio. Watch the signal bars on the Controllers page while you move the Pi, or use a USB Bluetooth adapter.
 - Half the frames "dropped due to network jitter" at 120 fps: the TV was at 60 Hz. Check **Settings → Your TV during games**, and turn on the TV's game mode or enhanced HDMI signal setting for the Pi's input.
 - The TV doesn't turn on or off: check **Settings → TV connection**, and turn on CEC in the TV's settings

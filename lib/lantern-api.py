@@ -48,6 +48,7 @@ import lantern_input  # noqa: E402
 import lantern_power  # noqa: E402
 import lantern_library  # noqa: E402
 import lantern_radio  # noqa: E402
+import lantern_volume  # noqa: E402
 
 PORT = int(os.environ.get("LANTERN_PORT", "8737"))
 MOCK = os.environ.get("LANTERN_MOCK") == "1"
@@ -154,6 +155,16 @@ SETTINGS_SCHEMA = [
      "hint": "Shows real covers: from your PC first, then Steam, then SteamGridDB if you add a key. Art is saved on the Pi."},
     {"group": "Home screen", "key": "reduce_motion", "label": "Reduce motion", "type": "bool", "default": False,
      "hint": "Stops the background glow from moving and the colours on game tiles from drifting."},
+    # Remembered, not shown: the shelf's All / Favorites chips set it.
+    {"group": "Home screen", "key": "shelf_view", "label": "Shelf", "type": "choice", "options": ["all", "favorites"],
+     "default": "all", "hidden": True},
+    {"group": "Sounds", "key": "ui_sounds", "label": "UI sounds", "type": "bool", "default": True,
+     "hint": "Soft sounds when you move, select and go back on the home screen. Never during a game or while Lantern sleeps."},
+    {"group": "Sounds", "key": "sounds_volume", "label": "Sounds volume", "type": "range", "min": 10, "max": 100,
+     "step": 10, "default": 40, "hint": "How loud UI sounds are, compared with everything else."},
+    {"group": "Sounds", "key": "sound_style", "label": "Sound style", "type": "choice",
+     "options": ["wood", "glass", "synth"], "default": "wood",
+     "hint": "Warm wood: soft mallet taps. Soft glass: small, clear chimes. Muted synth: round, low-key tones. Listen to all of them under More → UI sounds."},
     {"group": "Updates", "key": "auto_update", "label": "Automatic updates", "type": "bool", "default": True,
      "hint": "Installs Lantern updates while it's asleep. Never while you're using it."},
 ]
@@ -1474,6 +1485,28 @@ def host_key(address):
 
 CEC = lantern_cec.CEC(log=log, mock=MOCK)
 DISPLAY = lantern_display.Display(mock=MOCK)
+VOLUME = lantern_volume.Volume(CEC, hub, load_settings, log=log, mock=MOCK)
+
+
+def _on_volume_key(key, repeat):
+    if key == "mute":
+        VOLUME.mute("toggle", "key")
+    else:
+        VOLUME.step(1 if key == "up" else -1, "key", repeat)
+
+
+def init_pi_volume():
+    """New installs: the Pi's HDMI output starts at 100% (a soundbar or the TV
+    sets the real volume). Once only; after that it's yours."""
+    if MOCK or load_state().get("pi_volume_init"):
+        return
+    for _ in range(90):  # PipeWire starts with the user's session, maybe after us
+        if VOLUME.pi_get():
+            VOLUME.pi_set(100)
+            save_state(pi_volume_init=True)
+            log("volume: Pi output set to 100% (first start)")
+            return
+        time.sleep(2)
 
 
 def stream_settings(address, app):
@@ -1500,6 +1533,7 @@ def display_status():
         return {"summary": None, "check": None, "error": str(e)}
 POWER = lantern_power.Power(hub, CEC, STATE_DIR, load_settings, log=log)
 INPUT.log = log
+INPUT.on_volume = _on_volume_key
 INPUT.gate = POWER.gate
 INPUT.on_activity = POWER.on_activity
 INPUT.family_hint = lambda: lantern_input.family_from_names(
@@ -1672,6 +1706,8 @@ class Handler(BaseHTTPRequestHandler):
                                        "signal": bt_signal()})
             if path == "/api/bt/pair":
                 return self.send_json(BT.pair_status())
+            if path == "/api/volume":
+                return self.send_json(VOLUME.status())
             if path == "/api/bt/signal":
                 return self.send_json({"signal": bt_signal()})
             if path == "/api/bt/adapter":
@@ -1745,6 +1781,8 @@ class Handler(BaseHTTPRequestHandler):
                 write_json(SETTINGS_FILE, current)
                 if current.get("cec") and not cec_before:
                     threading.Thread(target=CEC.register, daemon=True).start()
+                if current.get("cec") != cec_before:
+                    VOLUME.refresh()  # CEC volume needs CEC
                 hub.publish("power", POWER.status())
                 return self.send_json({"settings": current})
             if path == "/api/profile":
@@ -1859,6 +1897,16 @@ class Handler(BaseHTTPRequestHandler):
                                            "disturb it. Try again in a few seconds."}, 409)
                 BT.start_scan(30)
                 return self.send_json({"ok": True})
+            if path == "/api/volume":
+                if "level" in b:
+                    VOLUME.set_level(int(b["level"]))
+                elif "step" in b:
+                    VOLUME.step(max(-10, min(10, int(b["step"]))))
+                elif "mute" in b:
+                    VOLUME.mute(b["mute"] if b["mute"] in (True, False) else "toggle")
+                elif b.get("refresh"):
+                    VOLUME.refresh()
+                return self.send_json(VOLUME.status())
             if path == "/api/bt/adapter":
                 use = b.get("use")
                 if use == "done":  # the re-pairing walkthrough was dismissed
@@ -1923,6 +1971,8 @@ def main():
     INPUT.start()
     STATUS.start()
     POWER.start()
+    VOLUME.start()
+    threading.Thread(target=init_pi_volume, daemon=True, name="pi-volume").start()
     threading.Thread(target=update_check_loop, daemon=True, name="update-check").start()
     if load_settings().get("cec", True):
         # Announce ourselves on HDMI-CEC as a playback device (like any streaming box).

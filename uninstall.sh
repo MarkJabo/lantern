@@ -16,6 +16,11 @@ if [ -f /opt/lantern/.prev-target ]; then
 fi
 
 rm -f /etc/sudoers.d/lantern /usr/local/bin/lantern /usr/share/applications/lantern-return.desktop
+rm -f /etc/udev/rules.d/60-lantern-uinput.rules
+# Built-in Bluetooth back on, if Lantern had switched to a USB adapter.
+for cfg in /boot/firmware/config.txt /boot/config.txt; do
+  [ -f "$cfg" ] && sed -i '/^# >>> lantern: built-in Bluetooth off/,/^# <<< lantern$/d' "$cfg"
+done
 rm -rf /usr/local/lib/lantern /opt/lantern /opt/lantern.prev /run/lantern
 
 echo "Lantern removed. Moonlight, Tailscale, controller drivers and your settings are still here."

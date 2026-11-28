@@ -14,6 +14,12 @@ does key-repeat itself and a press never fires twice.
 It also keeps track of keyboards and the TV remote (HDMI-CEC shows up as an
 input device too), only to know that someone is there: keyboards reach the
 UI through cage as normal key events, so the bridge never forwards them.
+
+Volume keys on keyboards (KEY_VOLUMEUP/DOWN/MUTE, usually on the keyboard's
+separate "Consumer Control" device) go to on_volume, in the launcher and
+during games. During a game the bridge grabs just those devices and passes
+every other key on through a virtual copy (uinput), so Moonlight never sees
+the volume keys and doesn't send them to the PC.
 """
 
 import glob
@@ -32,6 +38,8 @@ except ImportError:  # not installed, or not Linux (mock mode on a dev PC)
 BUTTONS = ("up", "down", "left", "right", "a", "b", "lb", "rb", "start", "select", "y", "home")
 STICK_ON, STICK_OFF = 0.55, 0.35  # hysteresis so a resting stick doesn't chatter
 SKIP_NAMES = ("touchpad", "motion sensors", "consumer control", "system control", "mouse")
+NOT_MEDIA = ("touchpad", "motion sensors", "mouse")
+UINPUT_PHYS = "lantern-uinput"  # our own virtual copies; never picked up again
 BUS_BLUETOOTH, BUS_CEC = 0x05, 0x1E
 VENDOR_FAMILY = {0x054C: "ps"}  # Sony. Everything else gets Xbox-style names.
 
@@ -98,7 +106,7 @@ class Device:
     def __init__(self, dev, ident, kind):
         self.dev = dev
         self.ident = ident
-        self.kind = kind  # pad | keyboard | remote
+        self.kind = kind  # pad | keyboard | media | remote
         self.name = dev.name
         self.uniq = (dev.uniq or "").upper()
         self.bluetooth = dev.info.bustype == BUS_BLUETOOTH
@@ -158,6 +166,10 @@ class InputBridge:
         #   on_activity(kind, button): any key press from any device we watch
         self.gate = None
         self.on_activity = None
+        #   on_volume(key, repeat): key is "up" | "down" | "mute", from a keyboard
+        self.on_volume = None
+        self.grabs = {}        # path -> (device, uinput copy), during a game
+        self.grab_skip = {}  # path -> ident: not a volume-key device, or it couldn't be grabbed
         self.log = lambda msg: print(msg, flush=True)
         # While a game streams, Moonlight gets the controllers to itself: the
         # bridge closes every device and opens nothing until the stream ends.
@@ -165,6 +177,9 @@ class InputBridge:
         if self.available:
             self.keymap = _key_map()
             self.remotemap = _remote_map()
+            self.vol_keys = {E.KEY_VOLUMEUP: "up", E.KEY_VOLUMEDOWN: "down", E.KEY_MUTE: "mute"}
+        else:
+            self.vol_keys = {}
 
     # ------------------------------------------------------------ public
     def start(self):
@@ -228,7 +243,12 @@ class InputBridge:
         keys = set(dev.capabilities().get(E.EV_KEY, []))
         if dev.info.bustype == BUS_CEC:
             return "remote"
+        if dev.phys == UINPUT_PHYS:
+            return None
         if any(s in name for s in SKIP_NAMES):
+            # A keyboard's media keys arrive on its own "Consumer Control" device.
+            if keys & self.vol_keys and not any(s in name for s in NOT_MEDIA) and E.BTN_SOUTH not in keys:
+                return "media"
             return None
         if E.BTN_SOUTH in keys or E.BTN_GAMEPAD in keys:
             return "pad"
@@ -323,8 +343,24 @@ class InputBridge:
             except Exception:
                 pass
 
+    def _volume(self, code, value):
+        key = self.vol_keys.get(code)
+        if not key or value not in (1, 2) or (key == "mute" and value == 2):
+            return
+        self._activity("keyboard")
+        if self.on_volume:
+            try:
+                self.on_volume(key, value == 2)
+            except Exception as e:
+                self.log(f"input: volume: {e!r}")
+
     def _handle(self, d, ev):
         if ev.type == E.EV_KEY:
+            if d.kind in ("keyboard", "media") and ev.code in self.vol_keys:
+                self._volume(ev.code, ev.value)
+                return False
+            if d.kind == "media":
+                return False
             if ev.value == 2:  # kernel autorepeat; the UI does its own
                 return False
             if d.kind == "keyboard":
@@ -374,9 +410,103 @@ class InputBridge:
                 return d.held != before
         return False
 
+    # ------------------------------------------------------------ volume keys during a game
+    @staticmethod
+    def _group(dev):
+        """Devices of one physical keyboard: same Bluetooth address, or same USB port."""
+        return dev.uniq or (dev.phys or "").rsplit("/", 1)[0] or dev.name
+
+    def _grab_scan(self):
+        paths = set(glob.glob("/dev/input/event*"))
+        for path in list(self.grabs):
+            if path not in paths:
+                self._ungrab(path)
+        for path in list(self.grab_skip):
+            if path not in paths or self._node_id(path) != self.grab_skip[path]:
+                del self.grab_skip[path]
+        found = []
+        for path in sorted(paths - set(self.grabs) - set(self.grab_skip)):
+            try:
+                dev = evdev.InputDevice(path)
+            except OSError:
+                continue
+            try:
+                kind = self._classify(dev)
+                keys = set(dev.capabilities().get(E.EV_KEY, []))
+            except OSError:
+                kind, keys = None, set()
+            if kind in ("keyboard", "media") and keys & set(self.vol_keys):
+                found.append((path, dev, kind))
+            else:
+                dev.close()
+                self.grab_skip[path] = self._node_id(path)  # not one of ours; don't reopen every second
+        # A keyboard whose volume keys come on its own Consumer Control device
+        # is left alone: only that device is grabbed, typing stays untouched.
+        media = {self._group(dev) for _, dev, k in found if k == "media"}
+        media |= {self._group(dev) for dev, _ in self.grabs.values()
+                  if any(s in dev.name.lower() for s in ("consumer control",))}
+        for path, dev, kind in found:
+            if kind == "keyboard" and self._group(dev) in media:
+                dev.close()
+                self.grab_skip[path] = self._node_id(path)
+                continue
+            try:
+                copy = evdev.UInput.from_device(dev, name=dev.name, phys=UINPUT_PHYS,
+                                                filtered_types=(E.EV_SYN, E.EV_FF, E.EV_REP))
+            except Exception as e:  # no access to /dev/uinput: leave the device to Moonlight
+                self.log(f"input: can't hold back volume keys of {dev.name}: {e}")
+                dev.close()
+                self.grab_skip[path] = self._node_id(path)
+                continue
+            try:
+                dev.grab()
+            except OSError as e:
+                self.log(f"input: can't grab {dev.name}: {e}")
+                copy.close()
+                dev.close()
+                self.grab_skip[path] = self._node_id(path)
+                continue
+            self.grabs[path] = (dev, copy)
+            self.gsel.register(dev.fd, selectors.EVENT_READ, path)
+            self.log(f"input: volume keys of {dev.name} stay on the Pi during the game")
+
+    def _ungrab(self, path):
+        dev, copy = self.grabs.pop(path)
+        for fn in (lambda: self.gsel.unregister(dev.fd), dev.ungrab, copy.close, dev.close):
+            try:
+                fn()
+            except Exception:
+                pass
+
+    def _release_grabs(self):
+        for path in list(self.grabs):
+            self._ungrab(path)
+        self.grab_skip.clear()
+
+    def _grab_pump(self, timeout):
+        if not self.grabs:
+            time.sleep(timeout)
+            return
+        for key, _ in self.gsel.select(timeout=timeout):
+            path = key.data
+            if path not in self.grabs:
+                continue
+            dev, copy = self.grabs[path]
+            try:
+                for ev in dev.read():
+                    if ev.type == E.EV_KEY and ev.code in self.vol_keys:
+                        self._volume(ev.code, ev.value)
+                        continue
+                    copy.write_event(ev)
+            except BlockingIOError:
+                pass
+            except OSError:
+                self._ungrab(path)
+
     def run(self):
         if not self.available:
             return
+        self.gsel = selectors.DefaultSelector()
         last_scan = 0
         while True:
             if self.paused:
@@ -385,9 +515,21 @@ class InputBridge:
                         self._drop(path, quiet=True)
                     self.ignored.clear()
                     self.state = set()
-                time.sleep(0.25)
-                last_scan = 0
+                now = time.monotonic()
+                if now - last_scan > 1.0:
+                    try:
+                        self._grab_scan()
+                    except Exception as e:
+                        self.error = f"grab: {e}"
+                    last_scan = now
+                try:
+                    self._grab_pump(0.25)
+                except Exception as e:
+                    self.error = f"grab: {e!r}"
                 continue
+            if self.grabs or self.grab_skip:
+                self._release_grabs()
+                last_scan = 0
             now = time.monotonic()
             if now - last_scan > 1.0:
                 try:

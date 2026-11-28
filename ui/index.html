@@ -68,6 +68,10 @@ header { position: relative; z-index: 2; display: flex; align-items: center; gap
   box-shadow: 0 0 1.2rem var(--amber), 0 0 3rem rgba(245,183,92,.5); animation: flicker 5s infinite; will-change: opacity; }
 @keyframes flicker { 0%,100% { opacity: 1 } 47% { opacity: 1 } 48% { opacity: .75 } 50% { opacity: 1 } 73% { opacity: .9 } }
 nav { display: flex; gap: .4rem; }
+/* LB / RB (L1 / R1) on either side of the tabs: they switch tabs */
+.navwrap { display: flex; align-items: center; gap: .5rem; }
+.bump { color: var(--faint); display: inline-flex; align-items: center; font-size: .9rem; }
+.bump .glyph-btn { width: 1.9em; height: 1.9em; }
 .tab { font: inherit; color: var(--dim); background: none; border: 0; font-size: 1.15rem; font-weight: 500;
   padding: .65rem 1.2rem; border-radius: 99rem; outline: none; transition: color .15s, background .15s; }
 .tab.active { color: var(--text); }
@@ -163,6 +167,10 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 .tile .badge.run::before { content: ""; display: inline-block; width: .45rem; height: .45rem; border-radius: 50%; background: var(--ok); margin-right: .4rem; vertical-align: .05rem; }
 .runbar { display: flex; align-items: center; gap: .9rem; margin: -.4rem 0 .2rem; color: var(--text); font-size: 1.05rem; }
 .runbar .dot { margin-right: .2rem; }
+.viewchips { display: flex; gap: .6rem; margin-right: .8rem; }
+.viewchip.sel { background: rgba(245,183,92,.14); color: var(--text); border-color: rgba(245,183,92,.5); }
+.viewchip.sel:focus { background: var(--text); color: var(--ink); }
+.fav-empty { margin-top: 3.4rem; display: flex; align-items: center; gap: .5rem; }
 .tile .badge { font-size: .75rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
   padding: .25rem .55rem; border-radius: .4rem; background: rgba(12,10,15,.7); color: var(--amber-hot); }
 .tile:focus { transform: translateY(-.8rem) scale(1.06); box-shadow: 0 0 0 .22rem var(--amber), 0 1.4rem 2.6rem rgba(0,0,0,.55); }
@@ -273,6 +281,18 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 .progress .p.done { color: var(--faint); }
 .progress .p i { width: 1.4rem; display: inline-grid; place-items: center; font-style: normal; }
 
+/* Volume indicator: a small pill at the top while volume keys are used */
+#volind { position: fixed; z-index: 92; top: 6.4rem; right: 4rem; transform: translateY(-.8rem); opacity: 0; pointer-events: none;
+  display: flex; align-items: center; gap: 1rem; padding: .8rem 1.4rem; border-radius: 99rem; background: var(--ink-2);
+  border: 1px solid var(--line); box-shadow: 0 1rem 2rem rgba(0,0,0,.45); transition: opacity .25s, transform .25s var(--ease); will-change: transform, opacity; }
+#volind.show { opacity: 1; transform: none; }
+#volind svg { width: 1.5rem; height: 1.5rem; color: var(--amber); }
+#volind .vbar { width: 11rem; height: .4rem; border-radius: 99rem; background: var(--ink-3); overflow: hidden; }
+#volind .vbar i { display: block; height: 100%; background: linear-gradient(90deg, var(--ember), var(--amber)); border-radius: inherit; transition: width .15s; }
+#volind.muted .vbar i { background: var(--faint); }
+#volind .vn { font-variant-numeric: tabular-nums; font-size: 1.1rem; min-width: 2.2rem; text-align: right; }
+.aud-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; margin-top: .7rem; }
+.aud-grid .row { padding: .8rem 1.2rem; }
 .toast { position: fixed; z-index: 90; left: 50%; bottom: 3rem; transform: translate(-50%, 2rem); opacity: 0;
   background: var(--text); color: var(--ink); padding: 1rem 1.6rem; border-radius: 99rem; font-size: 1.1rem; font-weight: 600;
   transition: transform .3s var(--ease), opacity .3s; will-change: transform, opacity; }
@@ -337,13 +357,14 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 <div id="glow-wrap"><canvas id="glow" width="320" height="320"></canvas></div>
 <header>
   <div class="mark"><i></i>lantern</div>
+  <div class="navwrap"><span class="bump" id="bump-l"></span>
   <nav id="tabs">
     <button class="tab f active" data-page="play">Play</button>
     <button class="tab f" data-page="hosts">PCs</button>
     <button class="tab f" data-page="controllers">Controllers</button>
     <button class="tab f" data-page="network">Network</button>
     <button class="tab f" data-page="settings">Settings</button>
-  </nav>
+  </nav><span class="bump" id="bump-r"></span></div>
   <div class="status">
     <span class="chipbar" id="chips"></span>
     <span class="pill" id="st-net"><span class="dot"></span><span>Network</span></span>
@@ -435,6 +456,7 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 <div id="saver"><canvas id="saver-canvas" width="320" height="180"></canvas></div>
 <div id="sleep"><div class="msg"><i></i><span>Asleep. Press any button to wake Lantern.</span></div></div>
 <div class="toast" id="toast"></div>
+<div id="volind" aria-live="polite"></div>
 
 <script>
 "use strict";
@@ -457,9 +479,10 @@ async function api(path, body) {
 }
 
 let toastTimer;
-function toast(msg, bad = false) {
+function toast(msg, bad = false, silent = false) {
   const t = $("#toast");
   t.textContent = msg; t.className = "toast show" + (bad ? " bad" : "");
+  if (bad && !silent) Sound.play("error");
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = "toast", 3600);
 }
 // "DualSense Wireless Controller" -> "DualSense"
@@ -485,6 +508,9 @@ const ICON = {
   clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg>',
   tv: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="2" y="5" width="20" height="13" rx="2"/><path d="M8 21h8"/></svg>',
   wake: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v3M5.6 5.6l2.1 2.1M3 12h3M18.4 5.6l-2.1 2.1M21 12h-3"/><path d="M8 16a4 4 0 1 1 8 0v4H8z"/></svg>',
+  vol: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>',
+  mute: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z"/><path d="m17 9 5 6M22 9l-5 6"/></svg>',
+  note: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 18V5l11-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></svg>',
   sliders: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>',
 };
 
@@ -574,7 +600,7 @@ const S = {
   apps: {}, appsErr: {}, bt: [], scanning: false, ts: null, discovered: null,
   focusedApp: null, input: { available: false, pads: [], family: "xbox", keyboards: [] },
   power: { state: "awake", mode: "launcher" }, cec: {}, update: {}, profiles: {}, wokeAt: 0,
-  art: {}, hostKeys: {}, sgdbKeySet: false, library: {},
+  art: {}, hostKeys: {}, sgdbKeySet: false, library: {}, volume: null,
 };
 const asleep = () => S.power.state === "asleep";
 
@@ -688,20 +714,23 @@ function setInnerY(inner, y) {
 function move(dir) {
   const cur = document.activeElement;
   if (cur && (dir === "left" || dir === "right")) {
-    if (cur.dataset.adjust) { adjustSetting(cur.dataset.adjust, dir === "right" ? 1 : -1); return; }
-    if (cur.dataset.padjust) { adjustProfile(cur.dataset.padjust, dir === "right" ? 1 : -1); return; }
+    const d = dir === "right" ? 1 : -1;
+    if (cur.dataset.adjust) { adjustSetting(cur.dataset.adjust, d); return /^sound(_style|s_volume)$/.test(cur.dataset.adjust) ? "quiet" : "adjust"; }
+    if (cur.dataset.padjust) { adjustProfile(cur.dataset.padjust, d); return "adjust"; }
+    if (cur.dataset.vol) { volumeStep(d); return "adjust"; }
+    if (cur.dataset.sadj) { auditionAdjust(cur.dataset.sadj, d); return "quiet"; }
   }
   const els = scopeEls();
   if (!cur || !els.includes(cur)) { focusEl(defaultFocus()); return; }
   // Predictable vertical jumps on the main screen: shelf -> host chips -> tabs -> back down.
   if (!topLayer()) {
     const lastTile = () => $$(".tile[data-app]").find(x => x.dataset.app === S.focusedApp) || $(".tile.f");
-    if (dir === "up" && cur.closest(".shelf")) { focusEl($("#run-resume") || $("#sort-chip") || $(".chip.sel") || $(".tab.active")); return; }
+    if (dir === "up" && cur.closest(".shelf")) { focusEl($("#run-resume") || $(".viewchip.sel") || $("#sort-chip") || $(".chip.sel") || $(".tab.active")); return; }
     if (dir === "up" && cur.classList.contains("runchip")) { focusEl($(".chip.sel:not(.runchip)") || $(".tab.active")); return; }
     if (dir === "up" && cur.classList.contains("chip")) { focusEl($(".tab.active")); return; }
-    if (dir === "down" && cur.classList.contains("runchip")) { focusEl(lastTile() || $("#play-body .btn.f")); return; }
+    if (dir === "down" && cur.classList.contains("runchip")) { const t = lastTile() || $("#play-body .btn.f"); if (t) focusEl(t); return; }
     if (dir === "down" && cur.classList.contains("chip")) {
-      focusEl($("#run-resume") || $("#sort-chip") || lastTile() || $("#play-body .btn.f")); return;
+      focusEl($("#run-resume") || $(".viewchip.sel") || $("#sort-chip") || lastTile() || $("#play-body .btn.f")); return;
     }
     if (dir === "down" && (cur.classList.contains("tab") || cur.classList.contains("power"))) {
       const page = $(".page.active");
@@ -709,13 +738,15 @@ function move(dir) {
     }
   }
   const sameShelf = el => cur.closest(".shelf") && el.closest(".shelf") === cur.closest(".shelf");
+  // A column scrolls as focus moves, so its rows below the screen still count.
+  const sameCol = el => cur.closest(".col") && el.closest(".col") === cur.closest(".col");
   const onScreen = el => { const r = el.getBoundingClientRect(); return r.right > 0 && r.left < innerWidth && r.bottom > 0 && r.top < innerHeight; };
   const a = cur.getBoundingClientRect();
   const ax = a.left + a.width / 2, ay = a.top + a.height / 2;
   let best = null, bestScore = Infinity;
   for (const el of els) {
     if (el === cur) continue;
-    if (!onScreen(el) && !sameShelf(el) && !el.closest(".scroll-inner")) continue;
+    if (!onScreen(el) && !sameShelf(el) && !sameCol(el) && !el.closest(".scroll-inner")) continue;
     const b = el.getBoundingClientRect();
     const bx = b.left + b.width / 2, by = b.top + b.height / 2;
     const dx = bx - ax, dy = by - ay;
@@ -726,6 +757,19 @@ function move(dir) {
     if (dir === "down") { if (b.top < a.bottom - 2) continue; main = dy; cross = Math.abs(dx); }
     const score = main + cross * 2.2;
     if (score < bestScore) { bestScore = score; best = el; }
+  }
+  // Up from the top of a page's list: that page's own tab. (Whatever tab
+  // happens to be above would switch pages, since focusing a tab opens it.)
+  if (dir === "up" && !topLayer() && !cur.closest("header") && (!best || best.closest("header"))) { focusEl($(".tab.active")); return; }
+  // Down from the bottom of a vertical list: back to its top.
+  if (dir === "down" && !best && !cur.closest(".shelf, header")) {
+    const box = cur.closest(".col, .scroll-inner, #modal, .ob-body, .offer");
+    if (box) {
+      const top = els.filter(el => el !== cur && box.contains(el)).map(el => [el, el.getBoundingClientRect()])
+        .filter(([, b]) => b.left < a.right && b.right > a.left)
+        .sort((x, y) => x[1].top - y[1].top || Math.abs(x[1].left - a.left) - Math.abs(y[1].left - a.left))[0];
+      if (top && top[1].top < a.top) { focusEl(top[0]); return; }
+    }
   }
   if (best) focusEl(best);
 }
@@ -741,18 +785,28 @@ function defaultFocus() {
 
 function activate() {
   const el = document.activeElement;
-  if (el && el.classList.contains("f")) el.click();
+  if (!el || !el.classList.contains("f")) return;
+  const n = Sound.count;
+  el.click();
+  // Whatever it opened or started makes its own sound; otherwise a plain select.
+  if (Sound.count === n && !el.dataset.snd) Sound.play("select");
 }
 
+// Back always leads home: close what's open, then the page's tab, then the
+// Play tab, then the game you were on. Pressing it there does nothing more.
 function back() {
-  if ($("#moment.open")) { closeMoment(); return; }
-  if ($("#scrim.open")) { closeModal(); return; }
-  if ($("#onboard.open")) { Onb.back(); return; }
-  if ($("#offer.open") && document.activeElement?.closest("#offer")) { dismissOffer(); return; }
-  const tab = $(".tab.active");
-  if (document.activeElement === tab) return;
-  focusEl(tab);
+  if ($("#moment.open")) { closeMoment(); return true; }
+  if ($("#scrim.open")) { closeModal(); return true; }
+  if ($("#onboard.open")) { if (Onb.step > 1) { Onb.back(); return true; } return false; }
+  if ($("#offer.open") && document.activeElement?.closest("#offer")) { dismissOffer(); return true; }
+  const tab = $(".tab.active"), cur = document.activeElement;
+  const onShelf = S.page === "play" && cur?.closest?.(".shelf");
+  if (cur !== tab && !onShelf) { focusEl(tab); return true; }
+  if (S.page !== "play") { focusEl($('.tab[data-page="play"]')); return true; }  // focusing it opens Play
+  if (cur === tab) { const t = defaultFocus(); if (t && t !== tab) { focusEl(t); return true; } }
+  return false;
 }
+function goBack() { if (back()) Sound.play("back"); }
 
 function cycleTab(delta) {
   if (topLayer()) return;
@@ -777,9 +831,13 @@ const held = new Map(); // "source:button" -> timer | true
 function fire(k) {
   if ($("#launching.open")) return;
   if ($("#moment.open") && (k === "a" || k === "b" || k === "start")) { closeMoment(); return; }
-  if (DIRS.includes(k)) move(k);
+  if (DIRS.includes(k)) {
+    const before = document.activeElement;
+    const r = move(k);
+    if (r === "adjust" || (r !== "quiet" && document.activeElement !== before)) Sound.play("move");
+  }
   else if (k === "a") activate();
-  else if (k === "b") back();
+  else if (k === "b") goBack();
   else if (k === "lb") cycleTab(-1);
   else if (k === "rb") cycleTab(1);
   else if (k === "start") { if (!topLayer()) openPower(); }
@@ -830,7 +888,11 @@ addEventListener("keydown", e => {
   const b = KEYMAP[e.key];
   if (b) { e.preventDefault(); if (!e.repeat) press("kb", b); return; }
   if (e.repeat) return;
-  if (e.key === "Escape" || e.key === "Backspace" || e.key === "BrowserBack") { e.preventDefault(); back(); }
+  if (e.key === "Escape" || e.key === "Backspace" || e.key === "BrowserBack") { e.preventDefault(); goBack(); }
+  else if (/^Audio(Volume(Up|Down)|VolumeMute)$/.test(e.key) && !S.input.available) {
+    // Only without the input bridge: with it, the Pi handles volume keys itself (also during games).
+    e.preventDefault(); e.key === "AudioVolumeMute" ? volumeMute() : volumeStep(e.key === "AudioVolumeUp" ? 1 : -1, true);
+  }
   else if (e.key === "PageUp" || e.key === "[") cycleTab(-1);
   else if (e.key === "PageDown" || e.key === "]") cycleTab(1);
   else if (e.key === "ContextMenu" || e.key === "F1") { if (!topLayer()) openPower(); }
@@ -861,17 +923,18 @@ function connectEvents() {
     S.input = d;
     const now = new Map(d.pads.map(p => [p.mac + p.name, p]));
     // Bluetooth pads get their toast from the "bt" event; this covers USB.
-    for (const [k, p] of before) if (!now.has(k) && !p.bluetooth) toast(`${shortName(p.name)} unplugged`, true);
-    for (const [k, p] of now) if (!before.has(k) && !p.bluetooth) toast(`${shortName(p.name)} connected`);
+    for (const [k, p] of before) if (!now.has(k) && !p.bluetooth) { toast(`${shortName(p.name)} unplugged`, true, true); Sound.play("disconnect"); }
+    for (const [k, p] of now) if (!before.has(k) && !p.bluetooth) { toast(`${shortName(p.name)} connected`); Sound.play("connect"); }
     if (!d.pads.length) releaseAll("pad");
     renderStatus();
     if (fam !== d.family) renderHints();
     Onb.inputChanged();
     if (S.page === "controllers") scheduleBTRefresh(100);
   });
+  on("volume", d => { S.volume = d; paintVolume(d.source === "key"); });
   on("bt", d => {
-    if (d.event === "disconnected") toast(`${shortName(d.name)} disconnected`, true);
-    else if (d.event === "connected") toast(`${shortName(d.name)} connected`);
+    if (d.event === "disconnected") { toast(`${shortName(d.name)} disconnected`, true, true); if (d.controller !== false) Sound.play("disconnect"); }
+    else if (d.event === "connected") { toast(`${shortName(d.name)} connected`); if (d.controller !== false) Sound.play("connect"); }
     scheduleBTRefresh(d.event === "found" ? 600 : 150);
   });
   on("btpair", d => { S.btPair = d; updateBTPairModal(); });
@@ -977,6 +1040,8 @@ function clockText(d = new Date()) {
 setTimeout(() => { $("#clock").textContent = clockText(); }, 0);
 
 function renderHints() {
+  setHTML($("#bump-l"), kbd("lb"));
+  setHTML($("#bump-r"), kbd("rb"));
   setHTML($("#hint-row"), `
     <span>${kbd("a")}<span class="lbl">Play</span></span>
     <span>${kbd("y")}<span class="lbl">Game menu</span></span>
@@ -1027,29 +1092,35 @@ function renderPlay() {
       <div class="btns"><button class="btn f" id="retry">${ICON.restart} Try again</button></div></div>`;
   } else {
     const lib = S.library[host.address] || {};
-    const sorted = sortApps(apps, lib, S.settings.sort);
+    const view = S.settings.shelf_view === "favorites" ? "favorites" : "all";
+    const sorted = shelfApps(apps, lib);
     const run = running ? `<span class="dot ok"></span><span>${esc(running)} is still running</span>
       <button class="chip runchip f" id="run-resume">Resume</button><button class="chip runchip f" id="run-quit">Quit game</button>` : "";
-    const runbar = `<div class="runbar">${run}<button class="chip runchip f sortchip" id="sort-chip">${ICON.sliders}<span>${esc(SORT_LABELS[S.settings.sort] || SORT_LABELS.recent)}</span></button></div>`;
-    shelf = `${runbar}<div class="shelf-wrap"><div class="shelf">${sorted.map(a => tileHTML(a, art[a], prof[a], a === running, lib[a]?.fav)).join("")}</div></div>`;
+    const views = `<div class="viewchips"><button class="chip runchip viewchip f${view === "all" ? " sel" : ""}" data-view="all">All</button><button class="chip runchip viewchip f${view === "favorites" ? " sel" : ""}" data-view="favorites">★ Favorites</button></div>`;
+    const runbar = `<div class="runbar">${views}${run}<button class="chip runchip f sortchip" id="sort-chip">${ICON.sliders}<span>${esc(SORT_LABELS[S.settings.sort] || SORT_LABELS.recent)}</span></button></div>`;
+    shelf = sorted.length || view === "all"
+      ? `${runbar}<div class="shelf-wrap"><div class="shelf">${sorted.map(a => tileHTML(a, art[a], prof[a], a === running, lib[a]?.fav)).join("")}</div></div>`
+      : `${runbar}<p class="lede fav-empty">No favorites yet. Choose All, press ${kbd("y")} on a game and pick <b>Add to favorites</b>.</p>`;
   }
-  const first = apps && sortApps(apps, S.library[host.address] || {}, S.settings.sort)[0];
+  const first = apps && shelfApps(apps, S.library[host.address] || {})[0];
+  const shown = apps ? shelfApps(apps, S.library[host.address] || {}) : null;
   if (!(S.focusedApp && apps?.includes(S.focusedApp))) {
     // Coming back from a game: land on the game you just left.
     const last = (() => { try { return JSON.parse(store.get("lantern.last") || "null"); } catch { return null; } })();
     if (last && last.host === host.address && apps?.includes(last.app)) S.focusedApp = last.app;
   }
-  const title = !host.checked || host.online ? (S.focusedApp && apps?.includes(S.focusedApp) ? S.focusedApp : first || host.name) : `Can't reach ${host.name}`;
+  const title = !host.checked || host.online ? (S.focusedApp && shown?.includes(S.focusedApp) ? S.focusedApp : first || host.name) : `Can't reach ${host.name}`;
   body.innerHTML = `${chips}
     <div class="hero"><div class="kicker"><span class="dot ${host.online ? (host.paired === false ? "warn" : "ok") : "bad"}"></span>${esc(host.name)}</div>
       <h1 id="hero-title">${esc(title)}</h1>
-      <div class="meta" id="hero-meta">${!host.checked ? "Connecting…" : host.online ? (host.paired === false ? "Not paired" : tileMeta(apps?.includes(S.focusedApp) ? S.focusedApp : first, host)) : "Offline"}</div></div>
+      <div class="meta" id="hero-meta">${!host.checked ? "Connecting…" : host.online ? (host.paired === false ? "Not paired" : (shown?.includes(S.focusedApp) ? tileMeta(S.focusedApp, host) : first ? tileMeta(first, host) : "")) : "Offline"}</div></div>
     ${shelf}`;
   $$(".chip", body).forEach(c => c.onclick = () => { selectHost(c.dataset.host); renderPlay(); setTimeout(() => focusEl($(".tile.f") || $("#play-body .btn.f") || c), 50); });
   $$(".tile[data-app]", body).forEach(t => wireTile(t, host));
   const rr = $("#run-resume"); if (rr) rr.onclick = () => launch(host, running);
   const rq = $("#run-quit"); if (rq) rq.onclick = () => quitFlow(host, running);
   const sc = $("#sort-chip"); if (sc) sc.onclick = () => cycleSort();
+  $$(".viewchip", body).forEach(c => c.onclick = () => setShelfView(c.dataset.view));
   const r = $("#retry"); if (r) r.onclick = async () => { delete S.apps[host.address]; delete S.appsErr[host.address]; await refreshState(); renderPlay(); if (host.online) loadApps(host); };
   const rp = $("#repair"); if (rp) rp.onclick = () => pairFlow(host.address, host.name);
   const wk = $("#wake-pc"); if (wk) wk.onclick = () => wakePC(host);
@@ -1070,6 +1141,18 @@ function sortApps(apps, lib, mode) {
     za: (a, b) => byName(b, a),
   }[mode] || byName;
   return [...apps].sort((a, b) => (e(b).fav ? 1 : 0) - (e(a).fav ? 1 : 0) || cmp(a, b));
+}
+// What the shelf shows: everything, or only favorites (the chips above it).
+function shelfApps(apps, lib) {
+  const sorted = sortApps(apps, lib, S.settings.sort);
+  return S.settings.shelf_view === "favorites" ? sorted.filter(a => lib[a]?.fav) : sorted;
+}
+function setShelfView(view) {
+  if (S.settings.shelf_view === view) return;
+  S.settings.shelf_view = view;
+  api("/api/settings", { shelf_view: view }).catch(e => toast(e.message, true));
+  renderPlay();
+  setTimeout(() => focusEl($(`.viewchip[data-view="${view}"]`)), 20);
 }
 function tileHTML(a, artUrl, custom, isRunning, fav) {
   const badges = (fav ? '<span class="badge fav" aria-label="Favorite">★</span>' : "") + (isRunning ? '<span class="badge run">Running</span>' : "") + (custom ? '<span class="badge">Custom</span>' : "");
@@ -1135,6 +1218,7 @@ async function launch(host, app, quitRunning = false) {
   S.focusedApp = app;
   $("#launch-title").textContent = app;
   $("#launch-sub").innerHTML = `${running === app ? "Resuming" : "Starting"} on ${esc(host.name)}. To come back, hold ${kbd("start")} + ${kbd("select")} + ${kbd("lb")} + ${kbd("rb")}.`;
+  Sound.play("launch");
   $("#launching").classList.add("open");
   // The TV can't show this game's frame rate at its resolution: Lantern plays
   // it at a rate the TV can show. Say so before the stream starts.
@@ -1904,6 +1988,8 @@ function fmtSetting(s, v) {
   if (s.key === "resolution") v = RES_SHORT[v] || v;
   else if (s.key === "codec" && v === "auto") v = "Automatic";
   else if (s.key === "sort") v = SORT_LABELS[v] || v;
+  else if (s.key === "sound_style") v = SOUND_STYLES[v] || v;
+  else if (s.key === "sounds_volume") v = `${v}%`;
   else if (s.unit) v = v === "off" ? "Off" : `${v} ${s.unit}`;
   else if (typeof v === "string") v = v.charAt(0).toUpperCase() + v.slice(1);
   return `<span class="arr">‹</span>${esc(v)}<span class="arr">›</span>`;
@@ -1918,16 +2004,19 @@ function cecSummary() {
 }
 function renderSettings() {
   let html = "", group = "";
-  for (const s of S.schema) {
+  const schema = S.schema.filter(s => !s.hidden);
+  for (const s of schema) {
     if (s.group !== group) { group = s.group; html += `<h2 class="group-label">${esc(group)}</h2><div class="list">`; }
     html += `<button class="row f" data-key="${s.key}" ${s.type !== "bool" ? `data-adjust="${s.key}"` : ""}><span class="grow"><div class="t">${esc(s.label)}</div></span><span class="v">${fmtSetting(s, S.settings[s.key])}</span></button>`;
     if (s.key === "fps") html += `<button class="row f" id="set-display"><span class="ico">${ICON.tv}</span><span class="grow"><div class="t">Your TV during games</div><div class="s" id="display-status">${esc(displayLine())}</div></span>${displayTag()}</button>`;
     if (s.key === "cec") html += `<button class="row f" id="set-cec"><span class="ico">${ICON.tv}</span><span class="grow"><div class="t">TV connection</div><div class="s" id="cec-status">${esc(cecSummary())}</div></span></button>`;
-    const nxt = S.schema[S.schema.indexOf(s) + 1];
+    if (s.key === "audio_on_host") html += volumeRowsHTML();
+    const nxt = schema[schema.indexOf(s) + 1];
     if (!nxt || nxt.group !== group) html += `</div>`;
   }
   html += `<h2 class="group-label">More</h2><div class="list">
     <button class="row f" id="set-onboard"><span class="ico">${ICON.restart}</span><span class="grow"><div class="t">Set up again</div><div class="s">Pair a controller and a PC, step by step</div></span></button>
+    <button class="row f" id="set-sounds"><span class="ico">${ICON.note}</span><span class="grow"><div class="t">UI sounds</div><div class="s">Listen to every sound, and choose a style</div></span></button>
     <button class="row f" id="set-art"><span class="ico">${ICON.down}</span><span class="grow"><div class="t">Refresh game art</div><div class="s">Look up covers again for every game</div></span></button>
     <button class="row f" id="set-sgdb"><span class="ico">${ICON.key}</span><span class="grow"><div class="t">SteamGridDB key</div><div class="s" id="sgdb-s">${S.sgdbKeySet ? "Added. Covers can also come from SteamGridDB" : "Optional: more covers for games Steam doesn't know"}</div></span></button>
     <button class="row f" id="set-classic"><span class="ico">${ICON.moon}</span><span class="grow"><div class="t">Open classic Moonlight</div><div class="s">Every Moonlight option, in Moonlight's own menus</div></span></button></div><div style="height:30vh"></div>`;
@@ -1939,6 +2028,9 @@ function renderSettings() {
   const big = (t, p) => { $("#settings-explain").innerHTML = `<div class="big">${t}</div><p class="note">${p}</p>`; };
   $("#set-classic").onfocus = () => big("Classic Moonlight", "Opens Moonlight's own menus, with every option. Changes there only apply to games you start from classic Moonlight. Quit Moonlight to come back.");
   $("#set-classic").onclick = () => session("moonlight", "Opening classic Moonlight");
+  $("#set-sounds").onfocus = () => big("UI sounds", "Plays each sound so you can hear them on your TV or soundbar. Left and right change the style and the volume.");
+  $("#set-sounds").onclick = () => openAudition();
+  wireVolumeRows(big);
   $("#set-onboard").onfocus = () => big("Set up again", "Walks you through pairing a controller and a PC, like the first time you turned Lantern on. Your current controllers and PCs stay.");
   $("#set-onboard").onclick = () => { api("/api/onboarding", { action: "reset" }).catch(() => {}); Onb.start(); };
   $("#set-art").onfocus = () => big("Refresh game art", "Forgets the saved covers and looks them up again: from your PC first, then Steam, then SteamGridDB if you added a key.");
@@ -1987,6 +2079,7 @@ function adjustSetting(key, delta) {
   S.settings[key] = v;
   if (key === "reduce_motion" || key === "ui_scale") applyMotion();
   if (key === "clock") $("#clock").textContent = clockText();
+  if (key === "sound_style" || key === "sounds_volume" || (key === "ui_sounds" && v)) setTimeout(() => Sound.play("select", true), 0);
   const row = $(`#settings-list [data-key="${key}"] .v`); if (row) row.innerHTML = fmtSetting(s, v);
   explain(key);
   if (key === "cec" && $("#cec-status")) $("#cec-status").textContent = cecSummary();
@@ -2028,7 +2121,7 @@ function displayExplain() {
 // ============================================================ modals
 let modalReturn = null, modalKeyboardHandler = null;
 function openModal(html) {
-  if (!$("#scrim.open")) modalReturn = document.activeElement;
+  if (!$("#scrim.open")) { modalReturn = document.activeElement; Sound.play("open"); }
   modalKeyboardHandler = null;
   $("#modal").innerHTML = html;
   $("#scrim").classList.add("open");
@@ -2074,6 +2167,7 @@ async function openPower() {
   const cur = `Lantern ${esc(S.system.version || "")}${S.system.commit ? ` (${esc(S.system.commit)})` : ""}`;
   const left = timerLeft();
   openModal(`<h1>Power</h1><div class="list" style="margin-top:1.6rem">
+    ${S.volume?.available ? `<button class="row f" id="pw-volume" data-vol="1"><span class="ico">${S.volume.muted ? ICON.mute : ICON.vol}</span><span class="grow"><div class="t">Volume</div><div class="s" id="pw-vol-s">${esc(volumeWhere())} · ${kbd("a")} to mute</div></span><span class="v"><span class="arr">‹</span><span id="pw-vol-v">${esc(volumeText())}</span><span class="arr">›</span></span></button>` : ""}
     <button class="row f" data-p="sleep"><span class="ico">${ICON.zz}</span><span class="grow"><div class="t">Sleep</div><div class="s">Turns the TV off. Press any button to wake it.</div></span></button>
     <button class="row f" id="pw-timer"><span class="ico">${ICON.clock}</span><span class="grow"><div class="t">Sleep timer</div><div class="s">${left != null ? `Sleeping in ${fmtMinutes(left)}` : "Off"}</div></span></button>
     ${d ? `<button class="row f" data-p="desktop"><span class="ico">${ICON.desk}</span><span class="grow"><div class="t">Switch to desktop</div><div class="s">The full Raspberry Pi desktop. Choose Return to Lantern there to come back.</div></span></button>` : ""}
@@ -2088,6 +2182,7 @@ async function openPower() {
     session(b.dataset.p, labels[b.dataset.p]);
   });
   $("#pw-update").onclick = () => updateFlow();
+  const pv = $("#pw-volume"); if (pv) pv.onclick = () => volumeMute();
   $("#pw-timer").onclick = () => timerFlow();
   try {
     const u = await api("/api/update");
@@ -2174,6 +2269,164 @@ function keyboard(title, initial, done) {
     if (e.key === "Enter" && !document.activeElement?.classList.contains("key")) { closeModal(); done(val.trim()); return true; }
     return false;
   };
+}
+
+// ============================================================ volume
+// The soundbar's volume over HDMI-CEC when it takes CEC volume commands
+// (the Pi's output stays at 100%), otherwise the Pi's HDMI output.
+function volumeText(v = S.volume) {
+  if (!v || v.level == null) return "–";
+  return v.muted ? "Muted" : String(v.level);
+}
+function volumeWhere(v = S.volume) {
+  if (!v || !v.available) return "Not available";
+  return v.backend === "cec" ? `${v.device || "Soundbar"} · over HDMI-CEC` : "This Pi's HDMI output";
+}
+function volumeRowsHTML() {
+  return `<button class="row f" id="set-volume" data-vol="1"><span class="ico">${ICON.vol}</span><span class="grow"><div class="t">Volume</div><div class="s" id="set-vol-s">${esc(volumeWhere())}</div></span><span class="v"><span class="arr">‹</span><span id="set-vol-v">${esc(volumeText())}</span><span class="arr">›</span></span></button>
+    <button class="row f" id="set-mute"><span class="ico">${ICON.mute}</span><span class="grow"><div class="t">Mute</div></span><span class="v"><span class="toggle ${S.volume?.muted ? "on" : ""}" id="set-mute-t"></span></span></button>`;
+}
+function wireVolumeRows(big) {
+  const vexp = () => big("Volume", S.volume?.backend === "cec"
+    ? `Lantern turns your ${esc(S.volume.device || "soundbar")} up and down over HDMI-CEC, like a streaming box, and keeps the Pi's own output at 100%. The volume keys on a keyboard do the same, also during games (they never reach your PC).`
+    : "Your sound system didn't answer HDMI-CEC volume commands, so Lantern sets the Pi's own HDMI output. The volume keys on a keyboard do the same, also during games.");
+  $("#set-volume").onfocus = vexp;
+  $("#set-volume").onclick = () => volumeMute();
+  $("#set-mute").onfocus = vexp;
+  $("#set-mute").onclick = () => volumeMute();
+}
+let volTimer;
+function paintVolume(indicate) {
+  const v = S.volume;
+  const t = volumeText();
+  if ($("#set-vol-v")) { $("#set-vol-v").textContent = t; $("#set-vol-s").textContent = volumeWhere(); $("#set-mute-t").classList.toggle("on", !!v?.muted); }
+  if ($("#pw-vol-v")) $("#pw-vol-v").textContent = t;
+  if (!indicate || !v || v.level == null || S.power.state !== "awake") return;
+  const el = $("#volind");
+  el.innerHTML = `${v.muted ? ICON.mute : ICON.vol}<div class="vbar"><i style="width:${v.muted ? 0 : v.level}%"></i></div><span class="vn">${v.muted ? "" : v.level}</span>`;
+  el.classList.toggle("muted", !!v.muted);
+  el.classList.add("show");
+  clearTimeout(volTimer); volTimer = setTimeout(() => el.classList.remove("show"), 1800);
+}
+function volumeStep(n, indicate) {
+  const v = S.volume;
+  if (!v?.available) return;
+  if (v.level != null) { v.level = Math.max(0, Math.min(100, v.level + n * (v.step || 1))); v.muted = false; paintVolume(indicate); }
+  api("/api/volume", { step: n }).catch(e => toast(e.message, true));
+}
+function volumeMute() {
+  if (!S.volume?.available) return;
+  S.volume.muted = !S.volume.muted; paintVolume();
+  api("/api/volume", { mute: "toggle" }).catch(e => toast(e.message, true));
+}
+async function loadVolume() { try { S.volume = await api("/api/volume"); paintVolume(); } catch {} }
+
+// ============================================================ UI sounds
+// Synthesized with Web Audio: short, soft tones with a gentle attack and
+// release, a few partials each. No samples. Three styles share the same
+// little melodies (a pentatonic scale, so any sequence sounds settled).
+// Never during a game (the launcher isn't on screen) or while asleep; held
+// directions duck and thin out instead of rattling.
+const SOUND_STYLES = { wood: "Warm wood", glass: "Soft glass", synth: "Muted synth" };
+const STYLE_VOICES = {
+  // a soft mallet on wood: a sine with a quick, quiet fourth harmonic
+  wood: { wave: "sine", attack: .003, partials: [[1, 1, 1], [3.98, .2, .32], [9.2, .04, .14]], lp: 3000, pitch: 1, decay: 1 },
+  // a small glass chime: inharmonic partials, a touch higher and longer
+  glass: { wave: "sine", attack: .006, partials: [[1, 1, 1], [2.76, .24, .55], [5.4, .08, .35]], lp: 8000, pitch: 1.5, decay: 1.5 },
+  // a muted synth: two soft triangles a hair apart, filtered round
+  synth: { wave: "triangle", attack: .014, partials: [[1, 1, 1], [1.006, .55, 1], [2, .1, .6]], lp: 1500, pitch: .75, decay: 1.15 },
+};
+// [start s, semitones from the base note, level, decay s]
+const SOUND_NOTES = {
+  move: [[0, 7, .15, .07]],
+  select: [[0, 0, .28, .15], [.045, 7, .24, .2]],
+  back: [[0, 7, .22, .13], [.05, 0, .19, .18]],
+  open: [[0, 4, .2, .24], [.035, 9, .16, .3]],
+  error: [[0, -8, .3, .15], [.12, -9, .26, .22]],
+  launch: [[0, 0, .22, .28], [.08, 4, .22, .28], [.16, 7, .22, .3], [.24, 12, .26, .75]],
+  connect: [[0, 7, .24, .2], [.07, 12, .26, .42]],
+  disconnect: [[0, 12, .2, .2], [.08, 7, .18, .36]],
+};
+const Sound = {
+  ctx: null, out: null, count: 0, last: {}, lastMove: 0, lastMovePlayed: 0, streak: 0,
+  ensure() {
+    if (!this.ctx) {
+      try {
+        this.ctx = new AudioContext({ latencyHint: "interactive" });
+        this.out = this.ctx.createGain();
+        this.out.connect(this.ctx.destination);
+      } catch { this.ctx = null; return null; }
+    }
+    if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
+    return this.ctx;
+  },
+  allowed() { return S.settings.ui_sounds !== false && S.power.state === "awake" && !$("#launching.open") && !document.hidden; },
+  play(name, force = false, style = null) {
+    const notes = SOUND_NOTES[name];
+    if (!notes || (!force && !this.allowed())) return;
+    const now = performance.now();
+    if (now - (this.last[name] || 0) < 35) return;
+    let gain = 1, pitch = 1;
+    if (name === "move") {
+      const gap = now - this.lastMove; this.lastMove = now;
+      this.streak = gap < 170 ? this.streak + 1 : 0;
+      // Held direction: every other tick at most, quieter the longer it runs.
+      if (this.streak > 1 && now - this.lastMovePlayed < 125) return;
+      this.lastMovePlayed = now;
+      gain = Math.max(.32, 1 - this.streak * .11);
+      pitch = 1 + (Math.random() - .5) * .05;  // a little variation, so repeats don't grate
+    }
+    this.last[name] = now; this.count++;
+    const c = this.ensure(); if (!c) return;
+    const v = STYLE_VOICES[style || S.settings.sound_style] || STYLE_VOICES.wood;
+    const vol = Math.pow((S.settings.sounds_volume ?? 40) / 100, 1.5);
+    const t0 = c.currentTime + .004, base = 523.25 * v.pitch * pitch;
+    for (const [dt, semi, lvl, dec] of notes) this.note(c, t0 + dt, base * 2 ** (semi / 12), lvl * gain * vol, v, dec * v.decay);
+  },
+  note(c, t, freq, level, v, decay) {
+    const f = c.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = v.lp; f.Q.value = .4;
+    f.connect(this.out);
+    for (const [ratio, g, dk] of v.partials) {
+      const o = c.createOscillator(), e = c.createGain();
+      o.type = v.wave; o.frequency.value = freq * ratio;
+      const d = Math.max(.03, decay * dk), peak = Math.max(.0002, level * g);
+      e.gain.setValueAtTime(.0001, t);
+      e.gain.exponentialRampToValueAtTime(peak, t + v.attack);
+      e.gain.exponentialRampToValueAtTime(.0001, t + v.attack + d);
+      o.connect(e); e.connect(f);
+      o.start(t); o.stop(t + v.attack + d + .05);
+    }
+  },
+};
+
+// ---------- Audition: every sound, in every style, at the chosen volume
+const SOUND_LIST = [["move", "Move focus"], ["select", "Select"], ["back", "Back"], ["open", "Open a menu"], ["error", "Something went wrong"],
+  ["launch", "Start a game"], ["connect", "Controller connected"], ["disconnect", "Controller disconnected"], ["repeat", "Hold a direction (fast moves)"]];
+function openAudition() {
+  openModal(`<h1>UI sounds</h1><p class="lede">Press ${kbd("a")} on a sound to hear it. Left and right change the style and the volume; your choice is saved.</p>
+    <div class="list" style="margin-top:1.2rem">
+      <button class="row f" data-sadj="style" data-snd="style"><span class="ico">${ICON.note}</span><span class="grow"><div class="t">Style</div></span><span class="v"><span class="arr">‹</span><span id="aud-style"></span><span class="arr">›</span></span></button>
+      <button class="row f" data-sadj="vol" data-snd="vol"><span class="ico">${ICON.vol}</span><span class="grow"><div class="t">Sounds volume</div></span><span class="v"><span class="arr">‹</span><span id="aud-vol"></span><span class="arr">›</span></span></button>
+    </div>
+    <div class="aud-grid">${SOUND_LIST.map(([k, l]) => `<button class="row f" data-snd="${k}"><span class="grow"><div class="t">${esc(l)}</div></span></button>`).join("")}</div>
+    <div class="actions"><button class="btn primary f" id="aud-done" data-snd="none">Done</button></div>`);
+  const paint = () => { $("#aud-style").textContent = SOUND_STYLES[S.settings.sound_style] || SOUND_STYLES.wood; $("#aud-vol").textContent = `${S.settings.sounds_volume ?? 40}%`; };
+  paint();
+  $$("#modal [data-snd]").forEach(b => b.onclick = () => {
+    const k = b.dataset.snd;
+    if (k === "none") return closeModal();
+    if (k === "style") return auditionAdjust("style", 1);
+    if (k === "vol") return Sound.play("select", true);
+    if (k === "repeat") { Sound.streak = 0; Sound.lastMove = 0; for (let i = 0; i < 16; i++) setTimeout(() => Sound.play("move", true), i * REPEAT_RATE); return; }
+    Sound.play(k, true);
+  });
+  $("#modal").dataset.audition = "1";
+  auditionAdjust.paint = paint;
+}
+function auditionAdjust(what, d) {
+  if (what === "style") adjustSetting("sound_style", d);
+  else adjustSetting("sounds_volume", d);
+  if (auditionAdjust.paint && $("#aud-style")) auditionAdjust.paint();
 }
 
 // ============================================================ screensaver + sleep
@@ -2308,7 +2561,7 @@ addEventListener("pointermove", e => {
 addEventListener("pointerdown", e => {
   if (e.pointerType !== "mouse") return;
   MouseCursor.show();
-  if (e.button === 3) { e.preventDefault(); back(); return; }  // mouse back button
+  if (e.button === 3) { e.preventDefault(); goBack(); return; }  // mouse back button
   if (e.button !== 0) return;
   const wrap = e.target.closest(".shelf-wrap");
   if (!wrap || topLayer()) return;
@@ -2323,7 +2576,13 @@ addEventListener("pointerdown", e => {
 addEventListener("pointerup", e => { if (e.pointerType === "mouse" && Mouse.drag) dragEnd(e); });
 addEventListener("pointercancel", () => { if (Mouse.drag) dragEnd(null); });
 addEventListener("mouseup", e => { if (e.button === 3 || e.button === 4) e.preventDefault(); });  // no history navigation
-addEventListener("contextmenu", e => { e.preventDefault(); if (!sleepingOrSaver()) back(); });
+addEventListener("contextmenu", e => { e.preventDefault(); if (!sleepingOrSaver()) goBack(); });
+// A mouse click gets the same select sound as A, unless what it opened made its own.
+let clickSoundMark = 0;
+addEventListener("click", e => { clickSoundMark = Sound.count; }, true);
+addEventListener("click", e => {
+  if (e.isTrusted && e.detail > 0 && e.target.closest?.(".f") && !e.target.closest("[data-snd]") && Sound.count === clickSoundMark) Sound.play("select");
+});
 // A drag never launches a game: swallow the click that ends it.
 addEventListener("click", e => { if (Mouse.suppressClick) { e.stopPropagation(); e.preventDefault(); Mouse.suppressClick = false; } }, true);
 function dragMove(e) {
@@ -2388,7 +2647,7 @@ const TileFX = {
     if (this.tile === tile) return;
     this.detach();
     this.tile = tile;
-    this.timer = setTimeout(() => this.start(tile), 500);
+    this.timer = setTimeout(() => this.start(tile), 300);
   },
   start(tile) {
     this.timer = 0;
@@ -2398,12 +2657,15 @@ const TileFX = {
       const r = n => (((h >> (n + i * 7)) & 63) / 63 - .5);  // -0.5..0.5, stable per tile
       b.style.transition = "";
       const base = "translate(-50%, -50%)";
+      // Each blob always travels a clear distance (at least ~10% of the tile), in a
+      // direction and amount set by the game's name, over 2.5-4 s.
+      const amt = (n, min, span) => { const v = r(n); return Math.sign(v || 1) * (min + Math.abs(v) * 2 * span); };
       const k = [
         { transform: `${base} translate(0, 0) scale(1)` },
-        { transform: `${base} translate(${r(0) * 18}%, ${r(3) * 14}%) scale(${1.08 + r(6) * .1})`, offset: .45 },
-        { transform: `${base} translate(${r(9) * -16}%, ${r(12) * 18}%) scale(${.94 + r(15) * .08})` },
+        { transform: `${base} translate(${amt(0, 10, 16)}%, ${amt(3, 8, 14)}%) scale(${1.12 + r(6) * .12})`, offset: .45 },
+        { transform: `${base} translate(${-amt(9, 9, 15)}%, ${amt(12, 10, 16)}%) scale(${.9 + r(15) * .08})` },
       ];
-      this.anims.push(b.animate(k, { duration: 9000 + i * 3200 + (h % 2000), iterations: Infinity, direction: "alternate", easing: "ease-in-out" }));
+      this.anims.push(b.animate(k, { duration: 2600 + i * 900 + (h % 600), iterations: Infinity, direction: "alternate", easing: "ease-in-out" }));
     });
   },
   detach(tile) {
@@ -2416,7 +2678,7 @@ const TileFX = {
     this.anims.forEach(a => a.cancel()); this.anims = [];
     const t = this.tile; this.tile = null;
     requestAnimationFrame(() => $$(".blob", t).forEach(b => {  // ...then ease back home
-      b.style.transition = "transform 1.4s cubic-bezier(.3,.7,.3,1)";
+      b.style.transition = "transform 1.1s cubic-bezier(.3,.7,.3,1)";
       b.style.transform = "";
     }));
   },
@@ -2441,6 +2703,7 @@ const TileFX = {
   showPage("play");
   setTimeout(() => focusEl(defaultFocus()), 100);
   connectEvents();
+  loadVolume();
   setInterval(() => { if (!asleep()) refreshState(); }, 10000);
   refreshBT();
   if (d && d.first_run) Onb.start();
