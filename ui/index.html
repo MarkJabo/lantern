@@ -28,25 +28,26 @@ html { font-size: calc(100vw / 120); }
 html, body { height: 100%; overflow: hidden; background: var(--ink); color: var(--text);
   font-family: "Inter", "Inter Variable", system-ui, "DejaVu Sans", sans-serif;
   -webkit-font-smoothing: antialiased; cursor: none; user-select: none; }
+/* Performance notes (the Pi drives a 4K TV with this):
+   - no full-screen filters, blend modes or backdrop blur
+   - only transform/opacity animate; shadows are painted once, never transitioned
+   - big static decorations get their own compositor layer */
 body::before { /* the lantern glow */
   content: ""; position: fixed; inset: -20vh -10vw auto auto; width: 70vw; height: 80vh;
   background: radial-gradient(closest-side, rgba(245, 183, 92, .13), rgba(226, 109, 61, .05) 55%, transparent 75%);
-  pointer-events: none; z-index: 0; transition: transform 1.2s var(--ease); }
+  pointer-events: none; z-index: 0; transition: transform 1.2s var(--ease); will-change: transform; }
 body.on-play::before { transform: translate(-8vw, 4vh); }
-body::after { /* film grain, very faint */
-  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 100; opacity: .035;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
 
 /* ------------------------------------------------ top bar */
 header { position: relative; z-index: 2; display: flex; align-items: center; gap: 2.5rem;
   padding: 2.2rem 4rem 0; }
 .mark { display: flex; align-items: center; gap: .7rem; font-weight: 300; font-size: 1.6rem; letter-spacing: .02em; }
 .mark i { width: .8rem; height: 1.1rem; border-radius: 50% 50% 45% 45%; background: var(--amber);
-  box-shadow: 0 0 1.2rem var(--amber), 0 0 3rem rgba(245,183,92,.5); animation: flicker 5s infinite; }
+  box-shadow: 0 0 1.2rem var(--amber), 0 0 3rem rgba(245,183,92,.5); animation: flicker 5s infinite; will-change: opacity; }
 @keyframes flicker { 0%,100% { opacity: 1 } 47% { opacity: 1 } 48% { opacity: .75 } 50% { opacity: 1 } 73% { opacity: .9 } }
 nav { display: flex; gap: .4rem; }
 .tab { font: inherit; color: var(--dim); background: none; border: 0; font-size: 1.15rem; font-weight: 500;
-  padding: .65rem 1.2rem; border-radius: 99rem; outline: none; transition: color .2s, background .2s; }
+  padding: .65rem 1.2rem; border-radius: 99rem; outline: none; transition: color .15s, background .15s; }
 .tab.active { color: var(--text); }
 .tab.active::after { content: ""; display: block; height: 2px; margin-top: .3rem; border-radius: 2px;
   background: var(--amber); box-shadow: 0 0 .6rem var(--amber); }
@@ -57,6 +58,7 @@ nav { display: flex; gap: .4rem; }
 .dot { width: .55rem; height: .55rem; border-radius: 50%; background: var(--faint); }
 .dot.ok { background: var(--ok); box-shadow: 0 0 .5rem var(--ok); }
 .dot.bad { background: var(--bad); }
+.dot.warn { background: var(--amber); }
 #clock { color: var(--text); font-variant-numeric: tabular-nums; font-size: 1.2rem; font-weight: 300; }
 .power { font: inherit; background: none; border: 1px solid var(--line); color: var(--dim);
   width: 2.8rem; height: 2.8rem; border-radius: 50%; display: grid; place-items: center; outline: none; }
@@ -66,14 +68,14 @@ nav { display: flex; gap: .4rem; }
 /* ------------------------------------------------ pages */
 main { position: relative; z-index: 1; height: calc(100vh - 5rem); }
 .page { position: absolute; inset: 0; padding: 2.5rem 4rem 3rem; display: none; overflow: hidden; }
-.page.active { display: block; animation: rise .45s var(--ease); }
+.page.active { display: block; animation: rise .3s var(--ease); }
 @keyframes rise { from { opacity: 0; transform: translateY(1rem) } to { opacity: 1; transform: none } }
 h1 { font-weight: 250; font-size: 3.4rem; letter-spacing: -.02em; line-height: 1.05; }
 h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: uppercase; color: var(--dim); margin-bottom: 1.1rem; }
 .lede { color: var(--dim); font-size: 1.15rem; margin-top: .8rem; max-width: 48rem; line-height: 1.5; }
 
 /* focus language: everything focusable lifts and gets a warm edge */
-.f { outline: none; transition: transform .22s var(--ease), box-shadow .22s var(--ease), background .2s, border-color .2s; }
+.f { outline: none; transition: transform .16s var(--ease), background-color .12s, border-color .12s, color .12s; }
 
 /* ------------------------------------------------ play */
 .hero { height: 14rem; display: flex; flex-direction: column; justify-content: flex-end; padding-bottom: 1.8rem; }
@@ -85,14 +87,14 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
   padding: .55rem 1.1rem; border-radius: 99rem; display: flex; gap: .55rem; align-items: center; }
 .chip.sel { color: var(--text); border-color: rgba(245,183,92,.5); }
 .chip:focus { background: var(--text); color: var(--ink); border-color: transparent; }
-.shelf { display: flex; gap: 1.6rem; overflow: visible; padding: 2.2rem 0 2.5rem; transition: transform .35s var(--ease); }
+.shelf { display: flex; gap: 1.6rem; overflow: visible; padding: 2.2rem 0 2.5rem; transition: transform .25s var(--ease); will-change: transform; }
 .shelf-wrap { overflow: hidden; margin: 0 -4rem; padding: 0 4rem; }
 .tile { flex: 0 0 auto; width: 15rem; aspect-ratio: 3 / 4; border-radius: var(--radius); position: relative; overflow: hidden;
   border: 0; font: inherit; color: var(--text); text-align: left; background: var(--ink-3); }
 .tile .art { position: absolute; inset: 0; }
-.tile .glyph { position: absolute; left: 1.2rem; top: 1rem; font-size: 5.5rem; font-weight: 200; line-height: 1; letter-spacing: -.04em; opacity: .9; mix-blend-mode: overlay; }
-.tile .name { position: absolute; left: 1.2rem; right: 1.2rem; bottom: 1.1rem; font-size: 1.15rem; font-weight: 600; line-height: 1.25; text-shadow: 0 .1rem .8rem rgba(0,0,0,.5); }
-.tile:focus { transform: translateY(-.8rem) scale(1.06); box-shadow: 0 0 0 .22rem var(--amber), 0 1.5rem 3rem rgba(0,0,0,.55), 0 0 4rem rgba(245,183,92,.25); }
+.tile .glyph { position: absolute; left: 1.2rem; top: 1rem; font-size: 5.5rem; font-weight: 200; line-height: 1; letter-spacing: -.04em; color: rgba(255, 245, 235, .34); }
+.tile .name { position: absolute; left: 1.2rem; right: 1.2rem; bottom: 1.1rem; font-size: 1.15rem; font-weight: 600; line-height: 1.25; text-shadow: 0 .1rem .5rem rgba(0,0,0,.5); }
+.tile:focus { transform: translateY(-.8rem) scale(1.06); box-shadow: 0 0 0 .22rem var(--amber), 0 1.4rem 2.6rem rgba(0,0,0,.55); }
 .tile.special { background: transparent; border: 2px dashed var(--line); display: grid; place-items: center; color: var(--dim); text-align: center; }
 .tile.special:focus { border-color: var(--amber); color: var(--text); }
 .empty { margin-top: 3rem; max-width: 50rem; }
@@ -104,6 +106,7 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 3rem; margin-top: 2.5rem; height: calc(100% - 9rem); }
 .col { overflow: hidden; }
 .list { display: flex; flex-direction: column; gap: .7rem; }
+.list + .list { margin-top: .7rem; }
 .row { font: inherit; color: var(--text); text-align: left; display: flex; align-items: center; gap: 1.1rem;
   background: var(--ink-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 1.1rem 1.4rem; width: 100%; }
 .row:focus { background: var(--ink-3); border-color: rgba(245,183,92,.55); transform: translateX(.4rem); box-shadow: -.3rem 0 0 var(--amber); }
@@ -111,31 +114,33 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 .row .t { font-size: 1.2rem; font-weight: 500; }
 .row .s { color: var(--dim); font-size: .95rem; margin-top: .25rem; }
 .row .v { color: var(--amber-hot); font-size: 1.1rem; font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: .7rem; }
-.row .v .arr { color: var(--faint); opacity: 0; transition: opacity .2s; }
+.row .v .arr { color: var(--faint); opacity: 0; }
 .row:focus .v .arr { opacity: 1; }
 .ico { width: 2.6rem; height: 2.6rem; border-radius: .7rem; background: var(--ink-3); display: grid; place-items: center; color: var(--dim); flex: 0 0 auto; }
 .ico svg { width: 1.4rem; height: 1.4rem; }
 .row:focus .ico { color: var(--amber); }
-.tag { font-size: .8rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; padding: .25rem .6rem; border-radius: .4rem; background: var(--ink-3); color: var(--dim); }
+.tag { font-size: .8rem; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; padding: .25rem .6rem; border-radius: .4rem; background: var(--ink-3); color: var(--dim); white-space: nowrap; }
 .tag.ok { color: var(--ok); background: rgba(143,214,148,.1); }
 .tag.amber { color: var(--amber); background: rgba(245,183,92,.1); }
-.toggle { width: 3rem; height: 1.7rem; border-radius: 99rem; background: var(--ink-3); border: 1px solid var(--line); position: relative; transition: background .2s; }
-.toggle::after { content: ""; position: absolute; top: .2rem; left: .2rem; width: 1.2rem; height: 1.2rem; border-radius: 50%; background: var(--dim); transition: transform .25s var(--ease), background .2s; }
+.tag.bad { color: var(--bad); background: rgba(239,122,106,.1); }
+.toggle { width: 3rem; height: 1.7rem; border-radius: 99rem; background: var(--ink-3); border: 1px solid var(--line); position: relative; }
+.toggle::after { content: ""; position: absolute; top: .2rem; left: .2rem; width: 1.2rem; height: 1.2rem; border-radius: 50%; background: var(--dim); transition: transform .2s var(--ease); }
 .toggle.on { background: rgba(245,183,92,.25); border-color: rgba(245,183,92,.5); }
 .toggle.on::after { transform: translateX(1.3rem); background: var(--amber); }
 .btn { font: inherit; font-size: 1.1rem; font-weight: 600; color: var(--text); background: var(--ink-3); border: 1px solid var(--line);
   padding: .9rem 1.6rem; border-radius: 99rem; display: inline-flex; align-items: center; gap: .6rem; margin-right: .7rem; }
 .btn.primary { background: var(--amber); color: var(--ink); border-color: transparent; }
-.btn:focus { background: var(--text); color: var(--ink); transform: scale(1.05); box-shadow: 0 0 2rem rgba(245,183,92,.3); }
+.btn:focus { background: var(--text); color: var(--ink); transform: scale(1.05); }
 .note { color: var(--dim); font-size: 1.05rem; line-height: 1.6; }
 .note b { color: var(--text); font-weight: 600; }
+.note.bad { color: var(--bad); }
 .panel { background: var(--ink-2); border: 1px solid var(--line); border-radius: calc(var(--radius) * 1.4); padding: 2rem; }
 .steps { counter-reset: s; display: flex; flex-direction: column; gap: 1.1rem; margin-top: 1rem; }
 .steps li { list-style: none; display: flex; gap: 1rem; color: var(--dim); font-size: 1.05rem; line-height: 1.5; }
 .steps li::before { counter-increment: s; content: counter(s); flex: 0 0 1.8rem; height: 1.8rem; border-radius: 50%; border: 1px solid var(--faint); display: grid; place-items: center; font-size: .85rem; color: var(--text); }
 .steps b { color: var(--text); font-weight: 600; }
 .scroll { overflow: hidden; height: 100%; }
-.scroll-inner { transition: transform .3s var(--ease); }
+.scroll-inner { transition: transform .25s var(--ease); will-change: transform; }
 
 /* settings */
 .settings { display: grid; grid-template-columns: 1.4fr 1fr; gap: 3.5rem; margin-top: 2rem; height: calc(100% - 7rem); }
@@ -147,15 +152,15 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 .meter i { display: block; height: 100%; background: linear-gradient(90deg, var(--ember), var(--amber)); border-radius: inherit; }
 
 /* ------------------------------------------------ modal + keyboard */
-.scrim { position: fixed; inset: 0; z-index: 50; background: rgba(8,6,10,.72); backdrop-filter: blur(1.2rem);
-  display: none; place-items: center; animation: fade .25s; }
+.scrim { position: fixed; inset: 0; z-index: 50; background: rgba(8,6,10,.9);
+  display: none; place-items: center; animation: fade .2s; }
 .scrim.open { display: grid; }
 @keyframes fade { from { opacity: 0 } }
-.modal { width: 56rem; max-width: 90vw; background: var(--ink-2); border: 1px solid var(--line); border-radius: 1.4rem; padding: 2.6rem; box-shadow: 0 3rem 6rem rgba(0,0,0,.6); animation: rise .35s var(--ease); }
+.modal { width: 56rem; max-width: 90vw; background: var(--ink-2); border: 1px solid var(--line); border-radius: 1.4rem; padding: 2.6rem; box-shadow: 0 2rem 4rem rgba(0,0,0,.5); animation: rise .25s var(--ease); }
 .modal h1 { font-size: 2.6rem; margin-bottom: .6rem; }
 .modal .actions { margin-top: 2rem; }
 .pin { display: flex; gap: 1rem; margin: 2rem 0; }
-.pin span { width: 6rem; height: 7.5rem; border-radius: 1rem; background: var(--ink); border: 1px solid rgba(245,183,92,.35); display: grid; place-items: center; font-size: 4.4rem; font-weight: 200; color: var(--amber-hot); box-shadow: inset 0 0 2rem rgba(245,183,92,.08); }
+.pin span { width: 6rem; height: 7.5rem; border-radius: 1rem; background: var(--ink); border: 1px solid rgba(245,183,92,.35); display: grid; place-items: center; font-size: 4.4rem; font-weight: 200; color: var(--amber-hot); }
 .spinner { width: 1.4rem; height: 1.4rem; border-radius: 50%; border: 2px solid var(--faint); border-top-color: var(--amber); animation: spin .9s linear infinite; display: inline-block; vertical-align: middle; }
 @keyframes spin { to { transform: rotate(360deg) } }
 .field { font-size: 2.2rem; font-weight: 300; padding: 1rem 1.4rem; border-radius: 1rem; background: var(--ink); border: 1px solid var(--line); min-height: 4.4rem; margin: 1.4rem 0; font-variant-numeric: tabular-nums; }
@@ -169,12 +174,18 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 .qr { width: 15rem; height: 15rem; background: #fff; border-radius: 1rem; padding: .8rem; flex: 0 0 auto; }
 .qr svg { width: 100%; height: 100%; display: block; }
 .launching { position: fixed; inset: 0; z-index: 60; background: var(--ink); display: none; place-items: center; text-align: center; }
-.launching.open { display: grid; animation: fade .4s; }
+.launching.open { display: grid; animation: fade .3s; }
 .launching h1 { font-size: 4rem; margin: 1.2rem 0 .6rem; }
-.flame { width: 2.2rem; height: 3rem; margin: 0 auto; border-radius: 50% 50% 45% 45%; background: var(--amber); box-shadow: 0 0 2rem var(--amber), 0 0 6rem rgba(245,183,92,.6); animation: flicker 1.4s infinite; }
+.flame { width: 2.2rem; height: 3rem; margin: 0 auto; border-radius: 50% 50% 45% 45%; background: var(--amber); box-shadow: 0 0 2rem var(--amber), 0 0 6rem rgba(245,183,92,.6); animation: flicker 1.4s infinite; will-change: opacity; }
+.progress { display: flex; flex-direction: column; gap: .6rem; margin: 1.6rem 0 .4rem; }
+.progress .p { display: flex; gap: .9rem; align-items: center; color: var(--dim); font-size: 1.1rem; }
+.progress .p.cur { color: var(--text); }
+.progress .p.done { color: var(--faint); }
+.progress .p i { width: 1.4rem; display: inline-grid; place-items: center; font-style: normal; }
 
 .toast { position: fixed; z-index: 70; left: 50%; bottom: 3rem; transform: translate(-50%, 2rem); opacity: 0;
-  background: var(--text); color: var(--ink); padding: 1rem 1.6rem; border-radius: 99rem; font-size: 1.1rem; font-weight: 600; transition: all .35s var(--ease); }
+  background: var(--text); color: var(--ink); padding: 1rem 1.6rem; border-radius: 99rem; font-size: 1.1rem; font-weight: 600;
+  transition: transform .3s var(--ease), opacity .3s; will-change: transform, opacity; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .toast.bad { background: var(--bad); }
 </style>
@@ -216,8 +227,8 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
     <h1>Hosts</h1>
     <p class="lede">The computers you stream from. Each one needs Sunshine installed and running.</p>
     <div class="cols">
-      <div class="col"><h2>Your hosts</h2><div class="list" id="host-list"></div></div>
-      <div class="col"><h2>Found nearby &amp; on Tailscale</h2><div class="list" id="discover-list"></div></div>
+      <div class="col"><h2>Your hosts</h2><div class="list" id="host-list"></div><div class="list" id="host-extra"></div></div>
+      <div class="col"><h2>Found nearby &amp; on Tailscale</h2><div class="list" id="discover-list"></div><div id="discover-note"></div></div>
     </div>
   </section>
 
@@ -228,7 +239,9 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
     <div class="cols">
       <div class="col">
         <h2>Devices</h2>
+        <div class="list" id="bt-actions"></div>
         <div class="list" id="bt-list"></div>
+        <div id="bt-note"></div>
       </div>
       <div class="col">
         <h2>Putting a controller in pairing mode</h2>
@@ -282,6 +295,10 @@ const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} },
+};
 
 async function api(path, body) {
   const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
@@ -297,6 +314,8 @@ function toast(msg, bad = false) {
   t.textContent = msg; t.className = "toast show" + (bad ? " bad" : "");
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = "toast", 3200);
 }
+// "DualSense Wireless Controller" -> "DualSense"
+const shortName = n => (String(n || "").replace(/\s*wireless controller$/i, "").trim() || "Controller");
 
 const ICON = {
   pad: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 9h4M8 7v4M15 10h.01M18 8h.01"/><path d="M7.5 4h9A5.5 5.5 0 0 1 22 9.5v3.8a3.7 3.7 0 0 1-6.6 2.3L14 14h-4l-1.4 1.6A3.7 3.7 0 0 1 2 13.3V9.5A5.5 5.5 0 0 1 7.5 4z"/></svg>',
@@ -312,6 +331,7 @@ const ICON = {
   term: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m5 8 4 4-4 4M12 16h7"/></svg>',
   restart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 12a8 8 0 1 0 2.4-5.7L4 8.5"/><path d="M4 3.5v5h5"/></svg>',
   off: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></svg>',
+  down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
 };
 
 // Deterministic warm-ish art for each game, so the grid has character
@@ -332,19 +352,57 @@ function glyph(name) {
   return (words.length === 1 ? words[0].slice(0, 2) : words[0][0] + words[1][0]).toUpperCase();
 }
 
+// Update a list in place: rows are matched by key, so the focused row
+// keeps its DOM node (and focus) while its text changes underneath.
+function syncList(box, items, key, html, onclick) {
+  const focused = document.activeElement;
+  const focusedIdx = [...box.children].indexOf(focused);
+  const old = new Map([...box.children].filter(el => el.dataset.k != null).map(el => [el.dataset.k, el]));
+  const want = items.map(it => {
+    const k = String(key(it));
+    let el = old.get(k);
+    if (!el) { el = document.createElement("button"); el.className = "row f"; el.dataset.k = k; }
+    old.delete(k);
+    const h = html(it);
+    if (el._h !== h) { el.innerHTML = h; el._h = h; }
+    el.onclick = () => onclick(it);
+    return el;
+  });
+  for (const el of old.values()) el.remove();
+  [...box.children].filter(el => el.dataset.k == null).forEach(el => el.remove());
+  want.forEach((el, i) => { if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null); });
+  if (focused && box.contains(focused) && document.activeElement !== focused) focused.focus({ preventScroll: true });
+  else if (focusedIdx >= 0 && !box.contains(focused)) focusEl(box.children[Math.min(focusedIdx, box.children.length - 1)] || defaultFocus());
+}
+
 // ============================================================ state
 const S = {
   page: "play", hosts: [], system: {}, settings: {}, schema: [],
-  activeHost: localStorage.getItem("lantern.host") || null,
-  apps: {}, appsErr: {}, bt: [], scanning: false, ts: null, discovered: [],
-  focusedApp: null,
+  activeHost: store.get("lantern.host") || null,
+  apps: {}, appsErr: {}, bt: [], scanning: false, ts: null, discovered: null,
+  focusedApp: null, input: { available: false, pads: [] },
 };
+
+function applyHosts(hosts) {
+  const before = JSON.stringify(S.hosts.map(h => [h.address, h.online, h.paired, h.name]));
+  S.hosts = hosts;
+  if (!S.hosts.find(h => h.address === S.activeHost)) S.activeHost = (S.hosts.find(h => h.online) || S.hosts[0] || {}).address || null;
+  if (before === JSON.stringify(S.hosts.map(h => [h.address, h.online, h.paired, h.name]))) return;
+  if (S.page === "hosts") renderHostList();
+  if (S.page === "play" && !$("#scrim.open")) {
+    const had = document.activeElement;
+    const wasTile = had?.classList.contains("tile") || had?.classList.contains("chip");
+    renderPlay();
+    if (wasTile || !document.contains(had)) setTimeout(() => focusEl(defaultFocus()), 30);
+  }
+}
 
 async function refreshState() {
   try {
     const d = await api("/api/state");
-    Object.assign(S, { hosts: d.hosts, system: d.system, settings: d.settings, schema: d.schema });
-    if (!S.hosts.find(h => h.address === S.activeHost)) S.activeHost = (S.hosts.find(h => h.online) || S.hosts[0] || {}).address || null;
+    Object.assign(S, { system: d.system, settings: d.settings, schema: d.schema });
+    if (d.input) S.input = d.input;
+    applyHosts(d.hosts);
     renderStatus();
   } catch (e) { /* API restarting; try again on next tick */ }
 }
@@ -388,7 +446,7 @@ function keepInView(el) {
   }
   const col = el.closest(".col");
   if (col && col.scrollHeight > col.clientHeight) {
-    col.scrollTo({ top: el.offsetTop - col.offsetTop - col.clientHeight * .3, behavior: "smooth" });
+    col.scrollTop = el.offsetTop - col.offsetTop - col.clientHeight * .3;
   }
 }
 
@@ -405,7 +463,7 @@ function move(dir) {
     if (dir === "up" && cur.classList.contains("chip")) { focusEl($(".tab.active")); return; }
     if (dir === "down" && cur.classList.contains("chip")) {
       const last = $$(".tile[data-app]").find(x => x.dataset.app === S.focusedApp);
-      focusEl(last || $(".tile.f")); return;
+      focusEl(last || $(".tile.f") || $("#play-body .btn.f")); return;
     }
     if (dir === "down" && (cur.classList.contains("tab") || cur.classList.contains("power"))) {
       const page = $(".page.active");
@@ -460,45 +518,117 @@ function cycleTab(delta) {
   showPage(next.dataset.page); focusEl(next);
 }
 
-// Keyboard
-addEventListener("keydown", e => {
-  if (modalKeyboardHandler && modalKeyboardHandler(e)) { e.preventDefault(); return; }
-  const map = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
-  if (map[e.key]) { e.preventDefault(); move(map[e.key]); }
-  else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(); }
-  else if (e.key === "Escape" || e.key === "Backspace") { e.preventDefault(); back(); }
-  else if (e.key === "PageUp" || e.key === "[") cycleTab(-1);
-  else if (e.key === "PageDown" || e.key === "]") cycleTab(1);
-});
+// ============================================================ input
+// Three sources, one set of rules:
+//   1. the API's evdev bridge over SSE (primary for controllers: survives reconnects)
+//   2. Chromium's Gamepad API (fallback, only while the bridge has no controllers)
+//   3. keyboard / TV remote
+// Every source reports press/release; repeat timing lives here only, so a
+// press fires exactly once and held directions repeat at the same speed.
+const REPEAT_DELAY = 220, REPEAT_RATE = 70;
+const DIRS = ["up", "down", "left", "right"];
+const held = new Map(); // "source:button" -> timer | true
 
-// Gamepad (standard mapping, which DualSense and Xbox both report in Chromium)
-const pad = { held: {}, next: {} };
-function pollPads(t) {
-  const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
-  const want = { up: false, down: false, left: false, right: false, a: false, b: false, lb: false, rb: false, start: false };
-  for (const g of pads) {
-    const btn = i => g.buttons[i] && g.buttons[i].pressed;
-    const ax = g.axes[0] || 0, ay = g.axes[1] || 0;
-    want.up ||= btn(12) || ay < -0.55; want.down ||= btn(13) || ay > 0.55;
-    want.left ||= btn(14) || ax < -0.55; want.right ||= btn(15) || ax > 0.55;
-    want.a ||= btn(0); want.b ||= btn(1); want.lb ||= btn(4); want.rb ||= btn(5); want.start ||= btn(9);
-  }
-  for (const [k, down] of Object.entries(want)) {
-    if (!down) { pad.held[k] = false; continue; }
-    const repeatable = ["up", "down", "left", "right"].includes(k);
-    if (!pad.held[k]) { pad.held[k] = true; pad.next[k] = t + 380; fire(k); }
-    else if (repeatable && t >= pad.next[k]) { pad.next[k] = t + 110; fire(k); }
-  }
-  requestAnimationFrame(pollPads);
-}
 function fire(k) {
   if ($("#launching.open")) return;
-  if (["up", "down", "left", "right"].includes(k)) move(k);
+  if (DIRS.includes(k)) move(k);
   else if (k === "a") activate();
   else if (k === "b") back();
   else if (k === "lb") cycleTab(-1);
   else if (k === "rb") cycleTab(1);
   else if (k === "start") openPower();
+}
+function press(src, b) {
+  const id = src + ":" + b;
+  if (held.has(id)) return;
+  fire(b);
+  if (DIRS.includes(b)) {
+    const rep = () => { fire(b); held.set(id, setTimeout(rep, REPEAT_RATE)); };
+    held.set(id, setTimeout(rep, REPEAT_DELAY));
+  } else held.set(id, true);
+}
+function release(src, b) {
+  const id = src + ":" + b, t = held.get(id);
+  if (t !== undefined && t !== true) clearTimeout(t);
+  held.delete(id);
+}
+function releaseAll(src) {
+  for (const id of [...held.keys()]) if (!src || id.startsWith(src + ":")) { const [s, b] = id.split(":"); release(s, b); }
+}
+addEventListener("blur", () => releaseAll());
+
+// --- keyboard / remote
+const KEYMAP = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
+addEventListener("keydown", e => {
+  if (modalKeyboardHandler && modalKeyboardHandler(e)) { e.preventDefault(); return; }
+  const dir = KEYMAP[e.key];
+  if (dir) { e.preventDefault(); if (!e.repeat) press("kb", dir); return; }
+  if (e.repeat) return;
+  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(); }
+  else if (e.key === "Escape" || e.key === "Backspace" || e.key === "BrowserBack") { e.preventDefault(); back(); }
+  else if (e.key === "PageUp" || e.key === "[") cycleTab(-1);
+  else if (e.key === "PageDown" || e.key === "]") cycleTab(1);
+  else if (e.key === "ContextMenu" || e.key === "F1") openPower();
+});
+addEventListener("keyup", e => { const dir = KEYMAP[e.key]; if (dir) release("kb", dir); });
+
+// --- SSE: evdev bridge + live events from the API
+let sseUp = false;
+const bridgeActive = () => sseUp && S.input.available && S.input.pads.length > 0;
+let btRefreshTimer;
+function scheduleBTRefresh(ms = 250) { clearTimeout(btRefreshTimer); btRefreshTimer = setTimeout(refreshBT, ms); }
+
+function connectEvents() {
+  const es = new EventSource("/api/events");
+  const on = (name, fn) => es.addEventListener(name, e => { try { fn(JSON.parse(e.data)); } catch (err) { console.error(name, err); } });
+  on("hello", d => { sseUp = true; S.input = d.input; applyHosts(d.hosts); renderStatus(); });
+  on("input", d => {
+    if (!S.input.available) return;
+    releaseAll("gp"); // the bridge owns controllers now
+    d.down ? press("pad", d.b) : release("pad", d.b);
+  });
+  on("pads", d => {
+    const before = new Map(S.input.pads.map(p => [p.mac + p.name, p]));
+    S.input = d;
+    const now = new Map(d.pads.map(p => [p.mac + p.name, p]));
+    // Bluetooth pads get their toast from the "bt" event; this covers USB.
+    for (const [k, p] of before) if (!now.has(k) && !p.bluetooth) toast(`${shortName(p.name)} unplugged`, true);
+    for (const [k, p] of now) if (!before.has(k) && !p.bluetooth) toast(`${shortName(p.name)} connected`);
+    if (!d.pads.length) releaseAll("pad");
+    renderStatus();
+    if (S.page === "controllers") scheduleBTRefresh(100);
+  });
+  on("bt", d => {
+    if (d.event === "disconnected") toast(`${shortName(d.name)} disconnected`, true);
+    else if (d.event === "connected") toast(`${shortName(d.name)} connected`);
+    scheduleBTRefresh(d.event === "found" ? 600 : 150);
+  });
+  on("btpair", d => { S.btPair = d; updateBTPairModal(); });
+  on("hosts", d => applyHosts(d.hosts));
+  on("pair", d => { S.hostPairEvent = d; });
+  es.onerror = () => { sseUp = false; releaseAll("pad"); };
+}
+
+// --- Gamepad API fallback (standard mapping, which DualSense and Xbox both report in Chromium)
+const gpWant = {};
+function pollPads() {
+  const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+  const want = { up: false, down: false, left: false, right: false, a: false, b: false, lb: false, rb: false, start: false };
+  if (!bridgeActive()) {
+    for (const g of pads) {
+      const btn = i => g.buttons[i] && g.buttons[i].pressed;
+      const ax = g.axes[0] || 0, ay = g.axes[1] || 0;
+      want.up ||= btn(12) || ay < -0.55; want.down ||= btn(13) || ay > 0.55;
+      want.left ||= btn(14) || ax < -0.55; want.right ||= btn(15) || ax > 0.55;
+      want.a ||= btn(0); want.b ||= btn(1); want.lb ||= btn(4); want.rb ||= btn(5); want.start ||= btn(9);
+    }
+  }
+  for (const [k, down] of Object.entries(want)) {
+    if (down && !gpWant[k]) press("gp", k);
+    else if (!down && gpWant[k]) release("gp", k);
+    gpWant[k] = down;
+  }
+  requestAnimationFrame(pollPads);
 }
 requestAnimationFrame(pollPads);
 addEventListener("gamepadconnected", () => renderStatus());
@@ -521,16 +651,17 @@ $$(".tab").forEach(t => t.addEventListener("click", () => {
 
 function renderStatus() {
   const w = S.system.wired;
-  $("#st-net").innerHTML = `<span class="dot ${S.system.ip ? "ok" : "bad"}"></span><span>${S.system.ip ? (w ? "Ethernet" : "Wi-Fi") : "Offline"}</span>`;
-  const btPads = S.bt.filter(d => d.controller && d.connected).length;
+  const net = `<span class="dot ${S.system.ip ? "ok" : "bad"}"></span><span>${S.system.ip ? (w ? "Ethernet" : "Wi-Fi") : "Offline"}</span>`;
+  if ($("#st-net")._h !== net) { $("#st-net").innerHTML = net; $("#st-net")._h = net; }
   const gp = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean).length : 0;
-  const n = Math.max(btPads, gp);
-  $("#st-pads").innerHTML = `<span class="dot ${n ? "ok" : ""}"></span><span>${n ? n + (n > 1 ? " controllers" : " controller") : "No controllers"}</span>`;
+  const n = sseUp && S.input.available ? S.input.pads.length : Math.max(gp, S.bt.filter(d => d.controller && d.connected).length);
+  const pads = `<span class="dot ${n ? "ok" : ""}"></span><span>${n ? n + (n > 1 ? " controllers" : " controller") : "No controllers"}</span>`;
+  if ($("#st-pads")._h !== pads) { $("#st-pads").innerHTML = pads; $("#st-pads")._h = pads; }
 }
-setInterval(() => { $("#clock").textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); }, 1000);
+setInterval(() => { const t = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); if ($("#clock").textContent !== t) $("#clock").textContent = t; }, 1000);
 
 // ---------- Play
-async function renderPlay() {
+function renderPlay() {
   const body = $("#play-body");
   if (!S.system.moonlight) {
     body.innerHTML = `<div class="empty"><h1>Moonlight isn't installed</h1><p class="lede">Re-run the Lantern installer to fix this.</p></div>`;
@@ -548,12 +679,18 @@ async function renderPlay() {
   }
   const host = S.hosts.find(h => h.address === S.activeHost) || S.hosts[0];
   const chips = S.hosts.length > 1 ? `<div class="hostbar">${S.hosts.map(h =>
-    `<button class="chip f ${h.address === host.address ? "sel" : ""}" data-host="${esc(h.address)}"><span class="dot ${h.online ? "ok" : ""}"></span>${esc(h.name)}</button>`).join("")}</div>` : "";
+    `<button class="chip f ${h.address === host.address ? "sel" : ""}" data-host="${esc(h.address)}"><span class="dot ${h.online ? (h.paired === false ? "warn" : "ok") : ""}"></span>${esc(h.name)}</button>`).join("")}</div>` : "";
   const apps = S.apps[host.address];
+  const usable = host.online && host.paired !== false;
   let shelf;
-  if (!host.online) {
+  if (!host.checked) {
+    shelf = `<p class="lede"><span class="spinner"></span>&nbsp; Looking for ${esc(host.name)}…</p>`;
+  } else if (!host.online) {
     shelf = `<div class="empty" style="margin-top:0"><p class="lede">${esc(host.name)} isn't answering. Make sure it's on and Sunshine is running${host.address.startsWith("100.") ? ", and that Tailscale is connected on both machines" : ""}.</p>
       <div class="btns"><button class="btn f" id="retry">${ICON.restart} Try again</button></div></div>`;
+  } else if (host.paired === false) {
+    shelf = `<div class="empty" style="margin-top:0"><p class="lede">${esc(host.name)} is on, but it doesn't recognize this device. Pair them to see your games.</p>
+      <div class="btns"><button class="btn primary f" id="repair">${ICON.key} Pair with ${esc(host.name)}</button></div></div>`;
   } else if (!apps) {
     shelf = `<p class="lede"><span class="spinner"></span>&nbsp; Asking ${esc(host.name)} for its games…</p>`;
   } else if (S.appsErr[host.address]) {
@@ -566,28 +703,33 @@ async function renderPlay() {
   }
   const first = apps && apps[0];
   body.innerHTML = `${chips}
-    <div class="hero"><div class="kicker"><span class="dot ${host.online ? "ok" : "bad"}"></span>${esc(host.name)}</div>
+    <div class="hero"><div class="kicker"><span class="dot ${host.online ? (host.paired === false ? "warn" : "ok") : "bad"}"></span>${esc(host.name)}</div>
       <h1 id="hero-title">${esc(S.focusedApp && apps?.includes(S.focusedApp) ? S.focusedApp : first || host.name)}</h1>
-      <div class="meta" id="hero-meta">${host.online ? streamSummary() : "Offline"}</div></div>
+      <div class="meta" id="hero-meta">${!host.checked ? "Checking…" : host.online ? (host.paired === false ? "Not paired" : streamSummary()) : "Offline"}</div></div>
     ${shelf}`;
-  $$(".chip", body).forEach(c => c.onclick = () => { S.activeHost = c.dataset.host; localStorage.setItem("lantern.host", S.activeHost); renderPlay(); setTimeout(() => focusEl($(".tile.f") || c), 50); });
+  $$(".chip", body).forEach(c => c.onclick = () => { S.activeHost = c.dataset.host; store.set("lantern.host", S.activeHost); renderPlay(); setTimeout(() => focusEl($(".tile.f") || $("#play-body .btn.f") || c), 50); });
   $$(".tile[data-app]", body).forEach(t => {
     t.onfocus = () => { S.focusedApp = t.dataset.app; $("#hero-title").textContent = t.dataset.app; };
     t.onclick = () => launch(host, t.dataset.app);
   });
   const oc = $("#open-classic"); if (oc) { oc.onclick = () => session("moonlight", "Opening classic Moonlight"); oc.onfocus = () => $("#hero-title").textContent = "Classic Moonlight"; }
-  const r = $("#retry"); if (r) r.onclick = async () => { delete S.apps[host.address]; await refreshState(); renderPlay(); loadApps(host); };
-  if (host.online && !apps) loadApps(host);
+  const r = $("#retry"); if (r) r.onclick = async () => { delete S.apps[host.address]; delete S.appsErr[host.address]; await refreshState(); renderPlay(); if (host.online) loadApps(host); };
+  const rp = $("#repair"); if (rp) rp.onclick = () => pairFlow(host.address, host.name);
+  if (usable && !apps) loadApps(host);
 }
 function streamSummary() {
   const s = S.settings;
   const res = { "1280x720": "720p", "1920x1080": "1080p", "2560x1440": "1440p", "3840x2160": "4K" }[s.resolution] || s.resolution;
   return `${res} · ${s.fps} fps · ${s.bitrate} Mbps · ${s.codec}`;
 }
+const appsLoading = new Set();
 async function loadApps(host) {
+  if (appsLoading.has(host.address)) return;
+  appsLoading.add(host.address);
   try { const d = await api("/api/apps?address=" + encodeURIComponent(host.address)); S.apps[host.address] = d.apps; delete S.appsErr[host.address]; }
   catch (e) { S.apps[host.address] = []; S.appsErr[host.address] = e.message; }
-  if (S.page === "play") { const had = document.activeElement?.classList.contains("tab"); renderPlay(); if (!had) setTimeout(() => focusEl(defaultFocus()), 30); }
+  appsLoading.delete(host.address);
+  if (S.page === "play" && !$("#scrim.open")) { const had = document.activeElement?.classList.contains("tab"); renderPlay(); if (!had) setTimeout(() => focusEl(defaultFocus()), 30); }
 }
 async function launch(host, app) {
   $("#launch-title").textContent = app;
@@ -603,36 +745,58 @@ async function session(action, label) {
 }
 
 // ---------- Hosts
-async function renderHosts() {
-  $("#host-list").innerHTML = S.hosts.map(h => `
-    <button class="row f" data-host="${esc(h.address)}"><span class="ico">${ICON.pc}</span>
+function hostTag(h) {
+  if (!h.checked) return `<span class="tag">Checking</span>`;
+  if (!h.online) return `<span class="tag">Offline</span>`;
+  if (h.paired === false) return `<span class="tag amber">Not paired</span>`;
+  return `<span class="tag ok">Online</span>`;
+}
+function renderHostList() {
+  syncList($("#host-list"), S.hosts, h => h.address, h => `<span class="ico">${ICON.pc}</span>
       <span class="grow"><div class="t">${esc(h.name)}</div><div class="s">${esc(h.address)}${h.address.startsWith("100.") ? " · via Tailscale" : ""}</div></span>
-      <span class="tag ${h.online ? "ok" : ""}">${h.online ? "Online" : "Offline"}</span></button>`).join("") +
-    `<button class="row f" id="add-manual"><span class="ico">${ICON.key}</span><span class="grow"><div class="t">Enter an address</div><div class="s">IP address or hostname of your PC</div></span></button>`;
-  $$("#host-list [data-host]").forEach(b => b.onclick = () => hostMenu(S.hosts.find(h => h.address === b.dataset.host)));
-  $("#add-manual").onclick = () => keyboard("Host address", "", v => v && pairFlow(v, v));
-  $("#discover-list").innerHTML = `<p class="note"><span class="spinner"></span>&nbsp; Looking…</p>`;
-  try { S.discovered = (await api("/api/discover")).hosts; } catch { S.discovered = []; }
-  if (S.page !== "hosts") return;
-  const known = new Set(S.hosts.map(h => h.address));
-  const fresh = S.discovered.filter(d => !known.has(d.address));
-  $("#discover-list").innerHTML = fresh.length ? fresh.map(d => `
-    <button class="row f" data-addr="${esc(d.address)}" data-name="${esc(d.name)}"><span class="ico">${d.via === "tailscale" ? ICON.globe : ICON.net}</span>
+      ${hostTag(h)}`, h => hostMenu(h));
+  renderDiscovered();
+}
+function renderDiscovered() {
+  const box = $("#discover-list"), note = $("#discover-note");
+  if (S.discovered === null) { syncList(box, [], x => x, () => "", () => {}); note.innerHTML = `<p class="note"><span class="spinner"></span>&nbsp; Looking…</p>`; return; }
+  const known = new Set(S.hosts.flatMap(h => [h.address, h.uuid].filter(Boolean)));
+  const fresh = S.discovered.filter(d => !known.has(d.address) && !(d.uuid && known.has(d.uuid)));
+  syncList(box, fresh, d => d.address, d => `<span class="ico">${d.via === "tailscale" ? ICON.globe : ICON.net}</span>
       <span class="grow"><div class="t">${esc(d.name)}</div><div class="s">${esc(d.address)} · ${d.via === "tailscale" ? "Tailscale" + (d.online ? "" : " (offline)") : "On this network"}</div></span>
-      <span class="tag amber">Add</span></button>`).join("")
-    : `<p class="note">Nothing new found. If your PC runs Sunshine on this network it should appear here. Otherwise, enter its address.</p>`;
-  $$("#discover-list [data-addr]").forEach(b => b.onclick = () => pairFlow(b.dataset.addr, b.dataset.name));
+      <span class="tag amber">Add</span>`, d => pairFlow(d.address, d.name));
+  note.innerHTML = fresh.length ? "" : `<p class="note">Nothing new found. If your PC runs Sunshine on this network it should appear here. Otherwise, enter its address.</p>`;
+}
+let discovering = false;
+async function renderHosts() {
+  if (!$("#add-manual")) {
+    $("#host-extra").innerHTML = `<button class="row f" id="add-manual"><span class="ico">${ICON.key}</span><span class="grow"><div class="t">Enter an address</div><div class="s">IP address or hostname of your PC</div></span></button>`;
+    $("#add-manual").onclick = () => keyboard("Host address", "", v => v && pairFlow(v, v));
+  }
+  renderHostList();
+  if (discovering) return;
+  discovering = true;
+  try { S.discovered = (await api("/api/discover")).hosts; } catch { S.discovered = S.discovered || []; }
+  discovering = false;
+  if (S.page === "hosts") renderDiscovered();
 }
 function hostMenu(h) {
-  openModal(`<h1>${esc(h.name)}</h1><p class="lede">${esc(h.address)}</p><div class="actions">
-    <button class="btn primary f" id="hm-play">Show games</button>
-    <button class="btn f" id="hm-repair">Pair again</button>
+  const needsPair = h.online && h.paired === false;
+  openModal(`<h1>${esc(h.name)}</h1><p class="lede">${esc(h.address)} · ${!h.online ? "Offline" : needsPair ? "Online, not paired" : "Online and paired"}</p><div class="actions">
+    ${needsPair ? `<button class="btn primary f" id="hm-repair">Pair</button>` : `<button class="btn primary f" id="hm-play">Show games</button><button class="btn f" id="hm-repair">Pair again</button>`}
     <button class="btn f" id="hm-remove">Remove</button>
     <button class="btn f" id="hm-close">Close</button></div>`);
-  $("#hm-play").onclick = () => { closeModal(); S.activeHost = h.address; localStorage.setItem("lantern.host", h.address); showPage("play"); setTimeout(() => focusEl(defaultFocus()), 80); };
+  const play = $("#hm-play");
+  if (play) play.onclick = () => { closeModal(); S.activeHost = h.address; store.set("lantern.host", h.address); showPage("play"); setTimeout(() => focusEl(defaultFocus()), 80); };
   $("#hm-repair").onclick = () => pairFlow(h.address, h.name);
   $("#hm-remove").onclick = async () => { await api("/api/hosts/remove", { address: h.address }); closeModal(); await refreshState(); renderHosts(); toast("Removed " + h.name); };
   $("#hm-close").onclick = closeModal;
+}
+function pairDone(address, name, msg) {
+  closeModal(); S.activeHost = address; store.set("lantern.host", address);
+  delete S.apps[address]; delete S.appsErr[address];
+  toast(msg || `Paired with ${name}`);
+  refreshState().then(() => { showPage("play"); setTimeout(() => focusEl(defaultFocus()), 200); });
 }
 async function pairFlow(address, name) {
   if (!S.system.pin_pairing) {
@@ -641,66 +805,134 @@ async function pairFlow(address, name) {
     $("#pc-go").onclick = () => { closeModal(); session("moonlight", "Opening classic Moonlight"); };
     $("#pc-x").onclick = closeModal; return;
   }
-  let pin;
-  try { pin = (await api("/api/hosts/pair", { address, name })).pin; } catch (e) { toast(e.message, true); return; }
+  openModal(`<h1>Pair with ${esc(name)}</h1><p class="note"><span class="spinner"></span>&nbsp; Contacting ${esc(address)}…</p>
+    <div class="actions"><button class="btn f" id="pair-x">Cancel</button></div>`);
+  $("#pair-x").onclick = () => { api("/api/hosts/pair/cancel", {}).catch(() => {}); closeModal(); };
+  let r;
+  try { r = await api("/api/hosts/pair", { address, name }); } catch (e) { closeModal(); toast(e.message, true); return; }
+  if (!$("#scrim.open")) return;
+  if (r.already) { pairDone(address, name, `${name} is already paired`); return; }
+  name = r.name || name;
+  const pin = r.pin;
   openModal(`<h1>Pair with ${esc(name)}</h1>
     <p class="lede">On your PC, open Sunshine's web page (<b style="color:var(--text)">https://localhost:47990</b>), go to the <b style="color:var(--text)">PIN</b> tab, and enter:</p>
     <div class="pin">${[...pin].map(d => `<span>${d}</span>`).join("")}</div>
     <p class="note" id="pair-status"><span class="spinner"></span>&nbsp; Waiting for you to enter the PIN…</p>
-    <div class="actions"><button class="btn f" id="pair-x">Cancel</button></div>`);
-  $("#pair-x").onclick = closeModal;
-  const started = Date.now();
+    <div class="actions" id="pair-actions"><button class="btn f" id="pair-x">Cancel</button></div>`);
+  $("#pair-x").onclick = () => { api("/api/hosts/pair/cancel", {}).catch(() => {}); closeModal(); };
   while ($("#scrim.open") && $("#pair-status")) {
-    await sleep(1200);
+    await sleep(800);
     let st; try { st = await api("/api/pair"); } catch { continue; }
     if (st.address !== address) break;
-    if (st.status === "paired") {
-      closeModal(); await refreshState(); S.activeHost = address; localStorage.setItem("lantern.host", address);
-      toast(`Paired with ${name}`); showPage("play"); setTimeout(() => focusEl(defaultFocus()), 300); break;
+    if (st.status === "paired") { pairDone(address, name); break; }
+    if (st.status === "failed") {
+      $("#pair-status").className = "note bad";
+      $("#pair-status").textContent = st.message || "Pairing failed. Check that Sunshine is running, then try again.";
+      $("#pair-actions").innerHTML = `<button class="btn primary f" id="pair-again">Try again</button><button class="btn f" id="pair-x">Close</button>`;
+      $("#pair-again").onclick = () => pairFlow(address, name);
+      $("#pair-x").onclick = closeModal;
+      focusEl($("#pair-again"));
+      break;
     }
-    if (st.status === "failed") { $("#pair-status").textContent = "Pairing failed. " + (st.message || "Check that Sunshine is running, then try again."); break; }
-    if (Date.now() - started > 180000) { $("#pair-status").textContent = "Timed out. Try again when you're at your PC."; break; }
   }
 }
 
 // ---------- Controllers
-let btTimer;
-async function renderBT(refocus = false) {
-  clearTimeout(btTimer);
-  try { const d = await api("/api/bt"); S.bt = d.devices; S.scanning = d.scanning; } catch (e) { S.bt = []; }
-  if (S.page !== "controllers") return;
-  const focusedMac = document.activeElement?.dataset?.mac;
-  const focusedScan = document.activeElement?.id === "bt-scan";
-  const list = $("#bt-list");
-  const visible = S.bt.filter(d => d.paired || d.controller || S.scanning);
-  list.innerHTML = `<button class="row f" id="bt-scan"><span class="ico">${S.scanning ? '<span class="spinner"></span>' : ICON.scan}</span>
-      <span class="grow"><div class="t">${S.scanning ? "Scanning…" : "Scan for controllers"}</div><div class="s">${S.scanning ? "Put your controller in pairing mode now" : "Finds controllers in pairing mode"}</div></span></button>` +
-    visible.map(d => `<button class="row f" data-mac="${d.mac}"><span class="ico">${d.controller ? ICON.pad : ICON.bt}</span>
-      <span class="grow"><div class="t">${esc(d.name)}</div><div class="s">${d.connected ? "Connected" + (d.battery != null ? ` · ${d.battery}% battery` : "") : d.paired ? "Paired · turn it on to connect" : "Ready to pair"}</div></span>
-      <span class="tag ${d.connected ? "ok" : d.paired ? "" : "amber"}">${d.connected ? "On" : d.paired ? "Paired" : "Pair"}</span></button>`).join("");
-  $("#bt-scan").onclick = async () => { await api("/api/bt/scan", {}); toast("Scanning for 20 seconds"); renderBT(); };
-  $$("#bt-list [data-mac]").forEach(b => b.onclick = () => btAction(S.bt.find(d => d.mac === b.dataset.mac)));
-  if (focusedMac && $(`#bt-list [data-mac="${focusedMac}"]`)) focusEl($(`#bt-list [data-mac="${focusedMac}"]`));
-  else if (focusedScan || refocus) focusEl($("#bt-scan"));
-  renderStatus();
-  btTimer = setTimeout(renderBT, S.scanning ? 2000 : 4000);
-}
-async function btAction(d) {
-  if (!d.paired) {
-    toast("Pairing " + d.name + "…");
-    try { await api("/api/bt/pair", { mac: d.mac }); toast(d.name + " is paired"); }
-    catch (e) { toast(e.message, true); }
-    return renderBT();
+function btSub(d) {
+  if (d.connected) {
+    if (d.input === false) return "Connected, but not responding. Try pairing again";
+    return "Connected" + (d.battery != null ? ` · ${d.battery}% battery` : "");
   }
-  openModal(`<h1>${esc(d.name)}</h1><p class="lede">${d.connected ? "Connected" : "Paired, not connected"}${d.battery != null ? ` · ${d.battery}% battery` : ""}</p>
+  return d.paired ? "Paired · turn it on to connect" : "Ready to pair";
+}
+function btTag(d) {
+  if (d.connected && d.input === false) return `<span class="tag bad">Problem</span>`;
+  return `<span class="tag ${d.connected ? "ok" : d.paired ? "" : "amber"}">${d.connected ? "On" : d.paired ? "Paired" : "Pair"}</span>`;
+}
+function paintBT() {
+  const scan = $("#bt-scan");
+  const scanHtml = `<span class="ico">${S.scanning ? '<span class="spinner"></span>' : ICON.scan}</span>
+      <span class="grow"><div class="t">${S.scanning ? "Scanning…" : "Scan for controllers"}</div><div class="s">${S.scanning ? "Put your controller in pairing mode now" : "Finds controllers in pairing mode"}</div></span>`;
+  if (scan._h !== scanHtml) { scan.innerHTML = scanHtml; scan._h = scanHtml; }
+  const visible = S.bt.filter(d => d.paired || d.controller || S.scanning);
+  syncList($("#bt-list"), visible, d => d.mac, d => `<span class="ico">${d.controller ? ICON.pad : ICON.bt}</span>
+      <span class="grow"><div class="t">${esc(d.name)}</div><div class="s">${esc(btSub(d))}</div></span>${btTag(d)}`, d => btAction(d));
+  $("#bt-note").innerHTML = S.btError ? `<p class="note bad" style="margin-top:1rem">${esc(S.btError)}</p>` : "";
+  renderStatus();
+}
+let btPoll;
+async function refreshBT() {
+  try { const d = await api("/api/bt"); S.bt = d.devices; S.scanning = d.scanning; S.btError = d.error && !/fallback/i.test(d.error) ? d.error : null; }
+  catch (e) { /* keep the last list */ }
+  if (S.page === "controllers") paintBT(); else renderStatus();
+}
+async function renderBT() {
+  if (!$("#bt-scan")) {
+    $("#bt-actions").innerHTML = `<button class="row f" id="bt-scan"></button>`;
+    $("#bt-scan").onclick = async () => {
+      try { await api("/api/bt/scan", {}); toast("Scanning for 30 seconds"); S.scanning = true; paintBT(); } catch (e) { toast(e.message, true); }
+    };
+  }
+  paintBT();
+  await refreshBT();
+  // Live events keep the list fresh; this slow poll is only a safety net.
+  clearInterval(btPoll);
+  btPoll = setInterval(() => { if (S.page !== "controllers") return clearInterval(btPoll); if (!sseUp || S.scanning) refreshBT(); }, 4000);
+}
+function btAction(d) {
+  if (!d.paired) return btPairFlow(d);
+  openModal(`<h1>${esc(d.name)}</h1><p class="lede">${esc(btSub(d))}</p>
     <div class="actions">${d.connected ? `<button class="btn f" data-v="disconnect">Disconnect</button>` : `<button class="btn primary f" data-v="connect">Connect</button>`}
-    <button class="btn f" data-v="remove">Forget</button><button class="btn f" data-v="x">Close</button></div>`);
+    <button class="btn f" data-v="repair">Pair again</button>
+    <button class="btn f" data-v="remove">Forget</button><button class="btn f" data-v="x">Close</button></div>
+    <p class="note" style="margin-top:1.4rem">Not working? Put it in pairing mode and choose <b>Pair again</b>. That clears the old pairing on both sides.</p>`);
   $$("#modal [data-v]").forEach(b => b.onclick = async () => {
-    const v = b.dataset.v; closeModal(); if (v === "x") return;
-    try { await api("/api/bt/" + v, { mac: d.mac }); toast({ connect: "Connected", disconnect: "Disconnected", remove: "Forgot " + d.name }[v]); }
+    const v = b.dataset.v;
+    if (v === "x") return closeModal();
+    if (v === "repair") return btPairFlow(d);
+    closeModal();
+    try { await api("/api/bt/" + v, { mac: d.mac }); if (v === "remove") toast("Forgot " + shortName(d.name)); }
     catch (e) { toast(e.message, true); }
-    renderBT(true);
+    refreshBT();
   });
+}
+const BT_STEPS = ["Removing the old pairing", "Looking for", "Pairing", "Trusting", "Connecting", "Checking the connection", "Waiting for the controller to respond"];
+function updateBTPairModal() {
+  const box = $("#btpair-progress"); if (!box) return;
+  const j = S.btPair || {};
+  if (box.dataset.mac !== j.mac) return;
+  const idx = BT_STEPS.findIndex(s => (j.step || "").startsWith(s));
+  if (j.step && idx >= 0 && !box.querySelector(`[data-s="${idx}"]`)) {
+    box.querySelectorAll(".p.cur").forEach(p => { p.className = "p done"; p.querySelector("i").textContent = "✓"; });
+    box.insertAdjacentHTML("beforeend", `<div class="p cur" data-s="${idx}"><i><span class="spinner"></span></i>${esc(j.step)}</div>`);
+  }
+  if (j.state === "paired") {
+    closeModal(); toast(`${shortName(j.name)} is paired`); refreshBT();
+  } else if (j.state === "failed") {
+    box.querySelectorAll(".p.cur").forEach(p => { p.className = "p"; p.querySelector("i").textContent = "✕"; });
+    $("#btpair-msg").className = "note bad"; $("#btpair-msg").textContent = j.message || "Pairing failed.";
+    $("#btpair-actions").innerHTML = `<button class="btn primary f" id="btp-again">Try again</button><button class="btn f" id="btp-x">Close</button>`;
+    $("#btp-again").onclick = () => btPairFlow({ mac: j.mac, name: j.name, paired: false });
+    $("#btp-x").onclick = () => { closeModal(); refreshBT(); };
+    focusEl($("#btp-again"));
+  }
+}
+async function btPairFlow(d) {
+  openModal(`<h1>Pairing ${esc(shortName(d.name))}</h1>
+    <p class="lede">Keep the controller in pairing mode until this finishes.</p>
+    <div class="progress" id="btpair-progress" data-mac="${esc(d.mac)}"></div>
+    <p class="note" id="btpair-msg"></p>
+    <div class="actions" id="btpair-actions"><button class="btn f" id="btp-x">Hide</button></div>`);
+  $("#btp-x").onclick = closeModal;
+  try { S.btPair = await api("/api/bt/pair", { mac: d.mac }); }
+  catch (e) { S.btPair = { mac: d.mac, name: d.name, state: "failed", message: e.message }; }
+  updateBTPairModal();
+  // Poll as well as listen, so progress shows even if the event stream is reconnecting.
+  while ($("#btpair-progress") && S.btPair && S.btPair.state === "running") {
+    await sleep(700);
+    try { S.btPair = await api("/api/bt/pair"); } catch { continue; }
+    updateBTPairModal();
+  }
 }
 
 // ---------- Network
@@ -712,33 +944,38 @@ async function renderNetwork() {
     <div class="row"><span class="ico">${ICON.net}</span><span class="grow"><div class="t">${s.wired ? "Ethernet" : s.ip ? "Wi-Fi" : "Not connected"}</div>
       <div class="s">${s.ip ? "Local address " + esc(s.ip) : "Plug in an Ethernet cable"}</div></span><span class="tag ${s.wired ? "ok" : "amber"}">${s.wired ? "Best" : s.ip ? "OK" : "Off"}</span></div>
     <div class="row"><span class="ico">${ICON.pc}</span><span class="grow"><div class="t">${esc(s.hostname || "lantern")}</div><div class="s">This device's name on your network</div></span></div>
-    ${s.wired ? "" : `<p class="note" style="margin-top:1rem">Wi-Fi works, but Ethernet removes most stutter and input lag. If you can run a cable, do.</p>`}`;
+    ${s.wired ? (s.wifi ? `<p class="note" style="margin-top:1rem">Wi-Fi is also on. The Pi's Wi-Fi and Bluetooth share one radio, so with Ethernet plugged in, turning Wi-Fi off can make wireless controllers steadier.</p>` : "")
+      : `<p class="note" style="margin-top:1rem">Wi-Fi works, but Ethernet removes most stutter and input lag. If you can run a cable, do.</p>`}`;
   let ts; try { ts = await api("/api/tailscale"); } catch { ts = { installed: false }; }
   if (S.page !== "network") return;
   S.ts = ts;
   const b = $("#ts-body");
   const keep = document.activeElement?.id;
+  let html;
   if (!ts.installed) {
-    b.innerHTML = `<div class="panel"><p class="note">Tailscale isn't installed. Re-run the installer with Tailscale turned on.</p></div>`;
+    html = `<div class="panel"><p class="note">Tailscale isn't installed. Re-run the installer with Tailscale turned on.</p></div>`;
   } else if (ts.state === "Running") {
-    b.innerHTML = `<div class="list">
+    html = `<div class="list">
       <div class="row"><span class="ico">${ICON.globe}</span><span class="grow"><div class="t">Connected</div><div class="s">${esc(ts.name)} · ${esc(ts.ip)}</div></span><span class="tag ok">On</span></div>
       ${ts.peers.filter(p => p.ip).slice(0, 6).map(p => `<div class="row"><span class="ico">${ICON.pc}</span><span class="grow"><div class="t">${esc(p.name)}</div><div class="s">${esc(p.ip)} · ${esc(p.os)}</div></span><span class="tag ${p.online ? "ok" : ""}">${p.online ? "Online" : "Offline"}</span></div>`).join("")}
       <button class="row f" id="ts-out"><span class="ico">${ICON.off}</span><span class="grow"><div class="t">Sign out of Tailscale</div></span></button></div>
       <p class="note" style="margin-top:1rem">Your PCs on Tailscale appear in <b>Hosts → Found nearby</b>. Lower the bitrate to 15-20 Mbps when playing away from home.</p>`;
-    $("#ts-out").onclick = async () => { await api("/api/tailscale/logout", {}); toast("Signed out"); renderNetwork(); };
   } else if (ts.login_url) {
-    b.innerHTML = `<div class="panel" style="display:flex;gap:2rem;align-items:center"><div class="qr">${ts.qr || ""}</div>
+    html = `<div class="panel" style="display:flex;gap:2rem;align-items:center"><div class="qr">${ts.qr || ""}</div>
       <div><div class="t" style="font-size:1.5rem;font-weight:300;margin-bottom:.8rem">Scan with your phone to sign in</div>
       <p class="note">Or visit<br><b style="word-break:break-all">${esc(ts.login_url)}</b></p>
       <p class="note" style="margin-top:1rem"><span class="spinner"></span>&nbsp; Waiting…</p></div></div>`;
   } else {
-    b.innerHTML = `<div class="panel"><p class="note">Sign in with the same Tailscale account your gaming PC uses. Then you can play from any network.</p>
+    html = `<div class="panel"><p class="note">Sign in with the same Tailscale account your gaming PC uses. Then you can play from any network.</p>
       <div style="margin-top:1.4rem"><button class="btn primary f" id="ts-in">${ICON.globe} Sign in to Tailscale</button></div></div>`;
-    $("#ts-in").onclick = async () => { toast("Getting a sign-in link…"); try { await api("/api/tailscale/login", {}); } catch (e) { toast(e.message, true); } renderNetwork(); };
   }
-  if (keep && $("#" + keep)) focusEl($("#" + keep));
-  tsTimer = setTimeout(renderNetwork, ts.state === "Running" ? 10000 : 3000);
+  if (b._h !== html) {
+    b.innerHTML = html; b._h = html;
+    const out = $("#ts-out"); if (out) out.onclick = async () => { await api("/api/tailscale/logout", {}); toast("Signed out"); renderNetwork(); };
+    const inn = $("#ts-in"); if (inn) inn.onclick = async () => { toast("Getting a sign-in link…"); try { await api("/api/tailscale/login", {}); } catch (e) { toast(e.message, true); } renderNetwork(); };
+    if (keep && $("#" + keep)) focusEl($("#" + keep));
+  }
+  tsTimer = setTimeout(() => { if (S.page === "network") renderNetwork(); }, ts.state === "Running" ? 10000 : 3000);
 }
 
 // ---------- Settings
@@ -795,29 +1032,76 @@ function adjustSetting(key, delta) {
 let modalReturn = null, modalKeyboardHandler = null;
 function openModal(html) {
   if (!$("#scrim.open")) modalReturn = document.activeElement;
+  modalKeyboardHandler = null;
   $("#modal").innerHTML = html;
   $("#scrim").classList.add("open");
   setTimeout(() => focusEl($(".f", $("#modal"))), 30);
 }
 function closeModal() {
   $("#scrim").classList.remove("open");
+  $("#modal").innerHTML = "";
   modalKeyboardHandler = null;
   if (modalReturn && document.contains(modalReturn)) focusEl(modalReturn); else focusEl(defaultFocus());
 }
 
-function openPower() {
+function shortSha(c) { return c ? String(c).slice(0, 7) : ""; }
+async function openPower() {
   if ($("#scrim.open")) return;
   const d = S.system.desktop;
+  const cur = `Lantern ${esc(S.system.version || "")}${S.system.commit ? ` (${esc(S.system.commit)})` : ""}`;
   openModal(`<h1>Power</h1><p class="lede">Leave Lantern or turn things off.</p><div class="list" style="margin-top:1.6rem">
     <button class="row f" data-p="moonlight"><span class="ico">${ICON.moon}</span><span class="grow"><div class="t">Classic Moonlight</div><div class="s">Moonlight's standard interface</div></span></button>
     ${d ? `<button class="row f" data-p="desktop"><span class="ico">${ICON.desk}</span><span class="grow"><div class="t">Switch to desktop</div><div class="s">The full Raspberry Pi desktop. Use "Return to Lantern" there to come back.</div></span></button>` : ""}
     <button class="row f" data-p="shell"><span class="ico">${ICON.term}</span><span class="grow"><div class="t">Exit to terminal</div><div class="s">Type <b>lantern</b> to come back</div></span></button>
+    <button class="row f" id="pw-update"><span class="ico">${ICON.down}</span><span class="grow"><div class="t">Update Lantern</div><div class="s" id="pw-update-s">${cur} · checking for updates…</div></span><span id="pw-update-tag"></span></button>
     <button class="row f" data-p="reboot"><span class="ico">${ICON.restart}</span><span class="grow"><div class="t">Restart</div></span></button>
     <button class="row f" data-p="poweroff"><span class="ico">${ICON.off}</span><span class="grow"><div class="t">Shut down</div></span></button></div>`);
   const labels = { moonlight: "Opening classic Moonlight", desktop: "Switching to desktop", shell: "Exiting to terminal", reboot: "Restarting", poweroff: "Shutting down" };
   $$("#modal [data-p]").forEach(b => b.onclick = () => { closeModal(); session(b.dataset.p, labels[b.dataset.p]); });
+  $("#pw-update").onclick = () => updateFlow();
+  try {
+    const u = await api("/api/update");
+    const s = $("#pw-update-s"); if (!s) return;
+    const installed = `Lantern ${esc(u.version)}${u.commit ? ` (${esc(shortSha(u.commit))})` : ""}`;
+    if (u.latest?.error && !u.latest.commit) { s.textContent = `${installed} · couldn't check (${u.latest.error})`; return; }
+    if (u.available) {
+      s.innerHTML = `${installed} → ${esc(u.latest.version || "")} (${esc(shortSha(u.latest.commit))})`;
+      $("#pw-update-tag").innerHTML = `<span class="tag amber">New</span>`;
+    } else s.innerHTML = `${installed} · up to date`;
+  } catch { const s = $("#pw-update-s"); if (s) s.textContent = `${cur} · couldn't check for updates`; }
 }
 $("#power-btn").onclick = openPower;
+
+async function updateFlow() {
+  openModal(`<h1>Update Lantern</h1><p class="lede">Downloads the latest version from GitHub and restarts the launcher. Your hosts, pairings and settings stay.</p>
+    <div class="progress" id="upd-progress"></div><p class="note" id="upd-msg"></p>
+    <div class="actions" id="upd-actions"><button class="btn f" id="upd-x">Cancel</button></div>`);
+  $("#upd-x").onclick = closeModal;
+  try { await api("/api/update", {}); }
+  catch (e) { $("#upd-msg").className = "note bad"; $("#upd-msg").textContent = e.message; return; }
+  store.set("lantern.updating", String(Date.now()));
+  $("#upd-actions").innerHTML = "";
+  modalReturn = null;
+  const seen = [];
+  while ($("#upd-progress")) {
+    await sleep(700);
+    let u; try { u = await api("/api/update"); } catch { // the API is restarting: that's the last step
+      $("#upd-msg").innerHTML = `<span class="spinner"></span>&nbsp; Restarting Lantern…`; continue; }
+    const steps = (u.log || []).filter(l => l.startsWith("STEP ")).map(l => l.slice(5));
+    for (const s of steps) if (!seen.includes(s)) {
+      seen.push(s);
+      $$("#upd-progress .p.cur").forEach(p => { p.className = "p done"; p.querySelector("i").textContent = "✓"; });
+      $("#upd-progress").insertAdjacentHTML("beforeend", `<div class="p cur"><i><span class="spinner"></span></i>${esc(s)}</div>`);
+    }
+    if (u.state === "failed") {
+      store.set("lantern.updating", null);
+      $("#upd-msg").className = "note bad"; $("#upd-msg").textContent = "Update failed: " + (u.message || "see `lantern logs`");
+      $("#upd-actions").innerHTML = `<button class="btn f" id="upd-x">Close</button>`; $("#upd-x").onclick = closeModal; focusEl($("#upd-x"));
+      return;
+    }
+    if (u.state === "done") { $("#upd-msg").innerHTML = `<span class="spinner"></span>&nbsp; Restarting Lantern…`; }
+  }
+}
 
 // On-screen keyboard for typing a host address with a controller.
 function keyboard(title, initial, done) {
@@ -853,8 +1137,14 @@ function keyboard(title, initial, done) {
   await refreshState();
   showPage("play");
   setTimeout(() => focusEl(defaultFocus()), 100);
-  setInterval(async () => { await refreshState(); if (S.page === "hosts" && !$("#scrim.open")) {} }, 10000);
-  api("/api/bt").then(d => { S.bt = d.devices; renderStatus(); }).catch(() => {});
+  connectEvents();
+  setInterval(refreshState, 10000);
+  refreshBT();
+  const upd = Number(store.get("lantern.updating") || 0);
+  if (upd) {
+    store.set("lantern.updating", null);
+    if (Date.now() - upd < 10 * 60 * 1000) toast(`Lantern updated to ${S.system.version}${S.system.commit ? " (" + S.system.commit + ")" : ""}`);
+  }
 })();
 </script>
 </body>
