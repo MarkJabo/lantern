@@ -247,7 +247,7 @@ class InputBridge:
             return None
         if any(s in name for s in SKIP_NAMES):
             # A keyboard's media keys arrive on its own "Consumer Control" device.
-            if keys & self.vol_keys and not any(s in name for s in NOT_MEDIA) and E.BTN_SOUTH not in keys:
+            if keys & set(self.vol_keys) and not any(s in name for s in NOT_MEDIA) and E.BTN_SOUTH not in keys:
                 return "media"
             return None
         if E.BTN_SOUTH in keys or E.BTN_GAMEPAD in keys:
