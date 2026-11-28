@@ -16,6 +16,15 @@ log() { echo "$(date '+%F %T') $*" >>"$STATE/session.log"; }
 #   launcher | stream | moonlight (classic UI) | off (desktop / terminal)
 mode() { echo "$1" >"$STATE/mode"; }
 trap 'mode off' EXIT
+# Many TVs drop the HDMI signal entirely in standby, and cage exits when its
+# only screen disappears. So wait for a screen rather than crash-looping.
+display_connected() { grep -qx connected /sys/class/drm/card*-HDMI-A-*/status 2>/dev/null; }
+wait_for_display() {
+  display_connected && return 0
+  log "no display connected; waiting for the TV"
+  until display_connected; do sleep 1; done
+  log "display connected"
+}
 
 BROWSER="$(command -v chromium || command -v chromium-browser)"
 if [ -z "$BROWSER" ]; then log "no chromium found"; exit 1; fi
@@ -26,12 +35,6 @@ for _ in $(seq 1 100); do
   sleep 0.2
 done
 
-# Extra Chromium flags for troubleshooting, one per line, e.g.
-#   --remote-debugging-port=9222
-EXTRA=()
-if [ -f "$HOME/.config/lantern/chromium-flags" ]; then
-  mapfile -t EXTRA < <(grep -v '^\s*\(#\|$\)' "$HOME/.config/lantern/chromium-flags")
-fi
 
 fails=0
 while true; do
@@ -43,6 +46,14 @@ while true; do
   fi
 
   mode launcher
+  wait_for_display
+  # Extra Chromium flags for troubleshooting, one per line, e.g.
+  #   --remote-debugging-port=9222
+  # Read on every launch, so a kiosk reload picks up changes.
+  EXTRA=()
+  if [ -f "$HOME/.config/lantern/chromium-flags" ]; then
+    mapfile -t EXTRA < <(grep -v '^\s*\(#\|$\)' "$HOME/.config/lantern/chromium-flags")
+  fi
   # GPU compositing and rasterization are already on here (Raspberry Pi OS's
   # /etc/chromium.d enables them; ANGLE on V3D), so no GPU flags are needed.
   cage -s -- "$BROWSER" \
@@ -78,6 +89,11 @@ while true; do
       fails=0
       ;;
     *)
+      # The TV went to standby and took the screen with it: not a crash.
+      if ! display_connected; then
+        fails=0
+        continue
+      fi
       # Kiosk crashed or was closed by hand. Relaunch, backing off if it
       # keeps dying so we don't spin the CPU.
       if [ $(( $(date +%s) - started )) -lt 10 ]; then fails=$((fails + 1)); else fails=0; fi

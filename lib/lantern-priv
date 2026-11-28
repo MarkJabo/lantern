@@ -41,7 +41,11 @@ healthy() {
     case "$body" in *'"ok": true'*) ;; *) REASON="lantern-api isn't healthy"; continue ;; esac
     if [ "$session_was_active" = 1 ]; then
       systemctl is-active --quiet lantern-session || { REASON="the launcher didn't start"; continue; }
-      case "$body" in *'"ui_connected": true'*) ;; *) REASON="the launcher screen didn't load"; continue ;; esac
+      # With the TV off (automatic updates run while Lantern sleeps) there's
+      # no screen and no kiosk to wait for; the API answering is enough.
+      if grep -qx connected /sys/class/drm/card*-HDMI-A-*/status 2>/dev/null; then
+        case "$body" in *'"ui_connected": true'*) ;; *) REASON="the launcher screen didn't load"; continue ;; esac
+      fi
     fi
     return 0
   done
