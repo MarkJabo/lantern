@@ -107,7 +107,10 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 /* ------------------------------------------------ play */
 .hero { height: 14rem; display: flex; flex-direction: column; justify-content: flex-end; padding-bottom: 1.8rem; }
 .hero .kicker { color: var(--amber); font-size: 1rem; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; margin-bottom: .8rem; display: flex; gap: .8rem; align-items: center; }
-.hero h1 { font-size: 4.6rem; max-width: 80rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* The padding gives descenders (the g in Kingdom) room inside the box that
+   clips for the ellipsis; the negative margin keeps the layout where it was. */
+.hero h1 { font-size: 4.6rem; max-width: 80rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  padding-bottom: .14em; margin-bottom: -.14em; }
 .hero .meta { color: var(--dim); margin-top: .9rem; font-size: 1.1rem; }
 .hostbar { display: flex; gap: .7rem; margin-bottom: 1.6rem; }
 .chip { font: inherit; font-size: 1rem; color: var(--dim); background: var(--ink-2); border: 1px solid var(--line);
