@@ -285,6 +285,7 @@ class BlueZ:
         self.healing_now = set()    # macs with a restart in progress
         self.heal_lock = threading.Lock()
         self.connected_at = {}      # mac -> when this controller connected
+        self.pad_missing = {}       # mac -> since when it's been connected without a gamepad device
         self.confirming = {}        # mac -> when we last extended a scan to confirm it
         self.radio_hint = None      # () -> advice about radio interference, or None
         self.settling_logged = False
@@ -737,15 +738,24 @@ class BlueZ:
         if not (self.input and self.input.available) or getattr(self.input, "paused", False):
             return
         now = time.time()
-        for mac, name, since, has_pad in self._connected_controllers():
-            if has_pad or mac in self.healing_now or now - since < 12:
+        connected = self._connected_controllers()
+        for mac in set(self.pad_missing) - {c[0] for c in connected}:
+            self.pad_missing.pop(mac, None)
+        for mac, name, since, has_pad in connected:
+            if has_pad:
+                self.pad_missing.pop(mac, None)
+                continue
+            # Missing for a while, not just for the moment between a controller
+            # turning off (its input device goes first) and BlueZ noticing.
+            missing = now - self.pad_missing.setdefault(mac, now)
+            if mac in self.healing_now or now - since < 12 or missing < 10:
                 continue
             if self.job.state == "running" and self.job.mac == mac:
                 continue
             if heal_wait(self.heal_tries.get(mac, 0)) is None or now < self.heal_next.get(mac, 0):
                 continue
             threading.Thread(target=self._heal_input, args=(mac, 0),
-                             kwargs={"reason": f"connected {int(now - since)} s ago with no gamepad device"},
+                             kwargs={"reason": f"has had no gamepad device for {int(missing)} s"},
                              daemon=True).start()
 
     def _heal_input(self, mac, wait=10, force=False, reason="connected"):
