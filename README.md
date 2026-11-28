@@ -50,11 +50,20 @@ Button names on screen follow your controller: PlayStation names for a DualSense
 
 On a game, hold A (or press Y / Triangle) to set resolution, frame rate, bitrate and HDR for that game only. Anything left on *Default* follows your main settings. Games with their own settings get a small badge. Lantern warns you when a choice is more than the Pi 5 can decode in hardware (for example 4K above 60 fps, or AV1). These settings are stored on the Pi in `~/.config/lantern/profiles.json`.
 
+## Games on the home screen
+
+- **Running games.** If a game is still running on the PC (you left the stream, or started it elsewhere), its tile says *Running* and the top of the screen says so, with **Resume** and **Quit game**. Quitting asks first. Starting a different game while one runs asks whether to quit the running one.
+- **Game art.** Each game shows the cover your PC has for it. If the PC only has a placeholder, Lantern looks for the game's vertical cover on Steam and then, if you add a free key, on SteamGridDB (**Settings → More → SteamGridDB key**; get one at steamgriddb.com under Preferences → API). The key is stored only on the Pi, in `~/.config/lantern/secrets.json`. Covers are cached in `~/.cache/lantern/art`. Games without a cover get generated art. Turn lookups off with **Download game art**, or look everything up again with **Settings → More → Refresh game art**.
+- **Interface size** (Settings): standard, large (default) or larger text and buttons.
+- **Reduce motion** (Settings, off by default) stops the slow glow behind the home screen and the drifting colours on the focused tile. Both pause on their own while Lantern sleeps or a game is streaming.
+
+When you come back from a game, focus lands on the game you just left.
+
 ## TV, sleep and wake
 
 - **HDMI-CEC.** Lantern registers as a playback device and uses whichever HDMI port has the TV on it. Picking up a controller while Lantern is asleep turns the TV on and switches it to Lantern. So does the Xbox / PS button at any time. A controller that connects while Lantern is awake doesn't take over the TV. Check the status in **Settings → TV connection**. CEC must be turned on in the TV's own settings (often under a brand name like Anynet+, Bravia Sync or SimpLink).
 - **Screensaver** (Settings, default 5 minutes): the home screen fades into slowly drifting light. Never during a game.
-- **Sleep** (Power menu, or after the idle time in Settings, default 20 minutes): turns the TV off, dims Lantern and pauses background work. With **Turn off all HDMI devices on sleep** (default on), the standby goes to every HDMI device, so a soundbar on ARC turns off too, and it's asked to come back on when Lantern wakes. Idle time only counts on the home screen, never during a game. If the TV is clearly showing another device, idle sleep leaves it on. Turning the TV off with its own remote puts Lantern to sleep too. Any button wakes it, and that press doesn't do anything else.
+- **Sleep** (Power menu, or after the idle time in Settings, default 20 minutes): turns the TV off, dims Lantern and pauses background work. With **Turn off all HDMI devices on sleep** (default on), the standby goes to every HDMI device, so a soundbar on ARC turns off too, and it's asked to come back on when Lantern wakes. Idle time only counts on the home screen, never during a game. Idle sleep only turns the TV off if Lantern turned it on (or the TV reports Lantern as its input) and nobody has touched the TV since: no input switch, no TV remote. Otherwise it just shows the screensaver, so it never turns off a TV someone is using for something else. **Sleep** from the Power menu and the sleep timer always turn everything off. Turning the TV off with its own remote puts Lantern to sleep too. Any button wakes it, and that press doesn't do anything else.
 - **Sleep timer** (Power menu): 30–120 minutes, shown as a countdown in the top bar. It runs during games too: when it's up, the stream ends (the game keeps running on the PC unless *Close the game on the PC when you leave* is on) and Lantern sleeps.
 - **Bluetooth scanning** shares the Pi's radio with connected controllers (while it scans, a DualSense's reports drop from ~88/s to ~15/s). So Lantern never scans during a game, doesn't scan in the background while a controller is connected (except gently on the Controllers page and the setup screen), and only scans often when no controller is connected.
 - **Wake-on-LAN.** Lantern remembers each PC's network card while the PC is on, and wakes the selected PC when Lantern wakes. Offline PCs have a **Wake PC** button. It only works on your home network, not over Tailscale, and the PC needs Wake-on-LAN turned on in its BIOS and network adapter settings.
@@ -72,10 +81,11 @@ Updates replace Lantern's own files and services, and only run apt when a new ve
 
 Power menu (Menu / Options button):
 - **Sleep** and **Sleep timer.** See above.
-- **Classic Moonlight** opens Moonlight's own interface with every setting.
 - **Switch to desktop** (only if the Desktop image is installed). Use *Return to Lantern* in the app menu to come back.
 - **Exit to terminal.** Type `lantern` to come back.
 - **Shut down.** A controller can't wake the Pi from this. Unplug it and plug it back in.
+
+Moonlight's own interface, with every setting, is in **Settings → More → Open classic Moonlight**.
 
 ## How it works
 
@@ -87,9 +97,12 @@ systemd ─ lantern-api      Python, 127.0.0.1:8737 (stdlib + python3-dbus/evdev
         └ lantern-session  on tty1, as your user:
              loop: cage + Chromium kiosk (the UI)
                    → UI writes an intent and closes the kiosk
+                   → Lantern splash on the framebuffer
                    → moonlight-qt stream runs straight on KMS (hardware HEVC)
-                   → back to the UI
+                   → splash, back to the UI
 ```
+
+To make starting a game quicker, Lantern asks the PC to start it (the same request Moonlight makes, with your settings) while the launcher hands over, so Moonlight only has to resume it.
 
 Moonlight itself is the stock package and isn't modified. That's on purpose: a reskinned fork would break every time Moonlight updates. Lantern passes your settings as command-line flags. Before passing a flag, it checks that the installed Moonlight supports it, so a Moonlight update can't break launching.
 
@@ -101,10 +114,11 @@ Everything personal stays on the Pi: PCs, settings and per-game settings in `~/.
 - `lantern restart` restarts the launcher
 - Install problems: `/var/log/lantern-install.log`. Update problems: `/var/log/lantern-update.log`
 - Black screen or no HEVC: set Video codec to H.264 in Settings, then check `~/.local/state/lantern/moonlight.log`
-- No sound: check that the TV is the audio output in Classic Moonlight's settings
+- No sound: check that the TV is the audio output in classic Moonlight's settings (Settings → More)
+- Controller works on the home screen but not in games, on an Apollo / Vibepollo PC: if the host has its *DualSense USB audio and haptics* component installed, its DualSense emulation can fail to show up as a controller. Set the host's gamepad type to DS4 (`gamepad = vhf_ds4` in its `sunshine.conf`, or in its web UI), or reinstall the host without that component.
 - Controllers drop out: with a network cable plugged in, turn Wi-Fi off. The Pi's Wi-Fi and Bluetooth share one radio.
 - The TV doesn't turn on or off: check **Settings → TV connection**, and turn on CEC in the TV's settings
-- Chromium troubleshooting flags (for example `--remote-debugging-port=9222`) can go in `~/.config/lantern/chromium-flags`, one per line.
+- Chromium troubleshooting flags (for example `--remote-debugging-port=9222`) can go in `~/.config/lantern/chromium-flags`, one per line. Environment for the kiosk compositor (wlroots variables, or `CAGE_ARGS`) can go in `~/.config/lantern/cage.env`, in shell syntax.
 
 ## Development
 
