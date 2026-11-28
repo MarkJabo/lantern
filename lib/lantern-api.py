@@ -639,6 +639,11 @@ class HostStatus(threading.Thread):
         paired = is_paired(address) if online else None
         if not online or not paired:
             HOST_RUNNING.pop(address, None)
+        rid = HOST_RUNNING.get(address)
+        if rid and rid not in APP_IDS.get(address, {}).values():
+            listed = host_applist(address)  # learn the running game's name
+            if listed:
+                APP_IDS[address] = {name: i for i, name in listed}
         return {"online": online, "paired": paired, "hostname": (info or {}).get("hostname"),
                 "uuid": (info or {}).get("uuid"), "running": HOST_RUNNING.get(address, 0) if paired else 0,
                 "checked": time.time()}
