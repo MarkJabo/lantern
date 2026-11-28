@@ -5,7 +5,7 @@ In order of preference:
   1. The cover the PC itself serves (the box art classic Moonlight shows),
      unless it's one of the host's built-in placeholder images.
   2. Steam's public CDN vertical cover (library_600x900), when Steam's store
-     search has a game with exactly this name.
+     search has this game (see best_match for what counts).
   3. SteamGridDB (600x900 grids), if the user entered an API key.
   4. Nothing: the UI draws its generated art.
 
@@ -52,16 +52,40 @@ def norm(name):
     return re.sub(r"\s+", " ", s).strip()
 
 
-def is_placeholder(data, seen_hashes=None):
+def best_match(name, candidates):
+    """Index of the candidate title that is this game, or None.
+
+    An exact match wins; otherwise a title whose part before or after a colon
+    or dash is the name ("Tears of the Kingdom" is "The Legend of Zelda: Tears
+    of the Kingdom"; "Avatar" is "Avatar: Frontiers of Pandora"). Candidates
+    come in the search's own ranking, so the first such title is taken.
+    """
+    target = norm(name)
+    if not target:
+        return None
+    titles = [c or "" for c in candidates]
+    for i, t in enumerate(titles):
+        if norm(t) == target:
+            return i
+    for i, t in enumerate(titles):
+        parts = [norm(x) for x in re.split(r"\s*(?::|\s[-–—]\s)\s*", t)]
+        if len(parts) > 1 and target in parts:
+            return i
+    return None
+
+
+def is_placeholder(data, seen=None, owner=None):
+    """seen: {sha256: owner} shared across lookups; owner: who this image is for."""
     if not data or len(data) < 4096:
         return True  # tiny images are icons or blanks
     h = hashlib.sha256(data).hexdigest()
     if h in PLACEHOLDERS:
         return True
-    if seen_hashes is not None:
-        # The same image for several different apps is a host default.
-        seen_hashes[h] = seen_hashes.get(h, 0) + 1
-        if seen_hashes[h] > 1:
+    if seen is not None:
+        # The same image for two different apps is a host default. The same
+        # app asking again (after a refresh) is just its own cover.
+        first = seen.setdefault(h, owner)
+        if first != owner:
             return True
     return False
 
@@ -157,16 +181,17 @@ class Art:
     def _steam(self, name):
         q = urllib.parse.quote(name)
         data = json.loads(self._get(f"https://store.steampowered.com/api/storesearch/?term={q}&cc=us&l=en"))
-        target = norm(name)
-        for item in data.get("items", []):
-            if norm(item.get("name")) == target:
-                for host in ("shared.cloudflare.steamstatic.com/store_item_assets", "cdn.cloudflare.steamstatic.com"):
-                    try:
-                        img = self._get(f"https://{host}/steam/apps/{item['id']}/library_600x900.jpg")
-                        if image_ext(img):
-                            return img
-                    except Exception:
-                        continue
+        items = data.get("items", [])
+        i = best_match(name, [it.get("name") for it in items])
+        if i is None:
+            return None
+        for host in ("shared.cloudflare.steamstatic.com/store_item_assets", "cdn.cloudflare.steamstatic.com"):
+            try:
+                img = self._get(f"https://{host}/steam/apps/{items[i]['id']}/library_600x900.jpg")
+                if image_ext(img):
+                    return img
+            except Exception:
+                continue
         return None
 
     def _sgdb(self, name):
@@ -176,12 +201,12 @@ class Art:
         auth = {"Authorization": f"Bearer {key}"}
         q = urllib.parse.quote(name)
         found = json.loads(self._get(f"https://www.steamgriddb.com/api/v2/search/autocomplete/{q}", auth))
-        target = norm(name)
-        games = [g for g in found.get("data", []) if norm(g.get("name")) == target]
-        if not games:
+        games = found.get("data", [])
+        i = best_match(name, [g.get("name") for g in games])
+        if i is None:
             return None
         grids = json.loads(self._get(
-            f"https://www.steamgriddb.com/api/v2/grids/game/{games[0]['id']}?dimensions=600x900&types=static", auth))
+            f"https://www.steamgriddb.com/api/v2/grids/game/{games[i]['id']}?dimensions=600x900&types=static", auth))
         for g in grids.get("data", []):
             if g.get("url"):
                 img = self._get(g["url"])
@@ -193,7 +218,7 @@ class Art:
         if app_id is not None and self.host_fetch:
             try:
                 data = self.host_fetch(address, app_id)
-                if data and image_ext(data) and not is_placeholder(data, seen):
+                if data and image_ext(data) and not is_placeholder(data, seen, (host_key, name)):
                     return data, "pc"
             except Exception as e:
                 self.log(f"art: {name}: from the PC: {e!r}")
