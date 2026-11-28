@@ -579,9 +579,11 @@ def start_pair(address, name):
         # Already paired (e.g. via classic Moonlight)? Then there's nothing to do.
         info = serverinfo(address, 2.0)
         if info and is_paired(address) is True:
-            remember_host(address, info.get("hostname") or name, info.get("uuid"))
-            PAIR.update(status="paired", message="Already paired")
-            return {"pin": None, "already": True}
+            if info.get("hostname") and (not name or name == address):
+                name = info["hostname"]
+            remember_host(address, name, info.get("uuid"))
+            PAIR.update(status="paired", message="Already paired", name=name)
+            return {"pin": None, "already": True, "name": name}
         if info and info.get("hostname") and (not name or name == address):
             name = info["hostname"]
             PAIR["name"] = name

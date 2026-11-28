@@ -811,7 +811,7 @@ async function pairFlow(address, name) {
   let r;
   try { r = await api("/api/hosts/pair", { address, name }); } catch (e) { closeModal(); toast(e.message, true); return; }
   if (!$("#scrim.open")) return;
-  if (r.already) { pairDone(address, name, `${name} is already paired`); return; }
+  if (r.already) { name = r.name || name; pairDone(address, name, `${name} is already paired`); return; }
   name = r.name || name;
   const pin = r.pin;
   openModal(`<h1>Pair with ${esc(name)}</h1>
