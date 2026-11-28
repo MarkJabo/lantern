@@ -756,6 +756,7 @@ function connectEvents() {
   on("btpair", d => { S.btPair = d; updateBTPairModal(); });
   on("autopair", d => showMoment(d));
   on("pairoffer", d => showOffer(d));
+  on("pairoffer_withdrawn", d => { if (offerData && offerData.mac === d.mac) hideOffer(); });
   on("hosts", d => applyHosts(d.hosts));
   on("power", d => applyPower(d));
   on("update", d => { S.update = d; renderStatus(); });
@@ -1162,6 +1163,7 @@ async function refreshBT() {
   if (asleep()) return;
   try { const d = await api("/api/bt"); S.bt = d.devices; S.scanning = d.scanning; S.btError = d.error && !/fallback/i.test(d.error) ? d.error : null; }
   catch (e) { /* keep the last list */ }
+  if (offerData && !offerStillValid()) hideOffer();
   if (S.page === "controllers") paintBT(); else renderStatus();
 }
 async function renderBT() {
@@ -1265,8 +1267,9 @@ function showOffer(d) {
   if ($("#moment.open") || ($("#scrim.open") && $("#btpair-progress"))) return;
   offerData = d;
   const o = $("#offer");
+  // Name a shortcut button only if there's a controller to press it on.
   o.innerHTML = `<div class="t">${ICON.pad}<span>${esc(d.name)} wants to connect. Pair?</span></div>
-    <div class="s">Press ${kbd("select")} to pair it.</div>
+    <div class="s">${d.press ? `Press ${kbd(d.press)} to pair it.` : "Choose Pair to add it."}</div>
     <button class="btn primary f" id="offer-yes">Pair</button><button class="btn f" id="offer-no">Not now</button>`;
   o.classList.add("open");
   $("#offer-yes").onclick = acceptOffer;
@@ -1277,6 +1280,11 @@ function hideOffer() {
   const had = document.activeElement?.closest("#offer");
   $("#offer").classList.remove("open"); offerData = null;
   if (had) focusEl(defaultFocus());
+}
+function offerStillValid() {
+  // Already paired some other way (say from the Controllers page)? Then the card is stale.
+  const known = offerData && S.bt.find(x => x.mac === offerData.mac);
+  return !(known && (known.paired || known.connected || known.trusted));
 }
 function acceptOffer() { const d = offerData; hideOffer(); if (d) btPairFlow({ mac: d.mac, name: d.name, paired: false }); }
 function dismissOffer() { const d = offerData; hideOffer(); if (d) api("/api/bt/offer/dismiss", { mac: d.mac }).catch(() => {}); }

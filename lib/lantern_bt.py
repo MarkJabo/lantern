@@ -61,6 +61,47 @@ def is_gamepad(icon=None, klass=None, appearance=None):
     return appearance is not None and int(appearance) in (0x03C3, 0x03C4)  # BLE: joystick / gamepad
 
 
+RECENTLY_PAIRED = 600   # s: a controller we knew this recently is reconnecting, not asking to pair
+PAIRING_MODE_MIN = 2    # s: heard for at least this long (2+ times) = really in pairing mode
+SEEN_WINDOW = 15        # s: ... and heard within this long
+
+
+def note_seen(seen, mac, now):
+    """Record that a device was heard advertising. seen: mac -> [first, last, count]."""
+    s = seen.get(mac)
+    if not s or now - s[1] > SEEN_WINDOW:
+        seen[mac] = [now, now, 1]
+    else:
+        s[1], s[2] = now, s[2] + 1
+
+
+def offer_candidate(dev, seen, now, recently_paired):
+    """Should Lantern offer (or auto-pair) this BlueZ device?
+
+    Only a gamepad that's genuinely asking to pair: not one BlueZ already
+    knows as paired, bonded, trusted or connected; not a controller we had
+    paired a few minutes ago that's just reconnecting; and heard advertising
+    steadily, not in one brief blip."""
+    mac = str(dev.get("Address", ""))
+    if not mac:
+        return False
+    if any(dev.get(k) for k in ("Paired", "Bonded", "Trusted", "Connected")):
+        return False
+    if now - recently_paired.get(mac, 0) < RECENTLY_PAIRED:
+        return False
+    s = seen.get(mac)
+    if not s or now - s[1] > SEEN_WINDOW or s[2] < 2 or s[1] - s[0] < PAIRING_MODE_MIN:
+        return False
+    return is_gamepad(dev.get("Icon"), dev.get("Class"), dev.get("Appearance"))
+
+
+def offer_payload(mac, name, pads_connected):
+    """The "wants to connect" event. `press` names the shortcut button only
+    when there's a connected controller to press it on; with just a keyboard
+    or remote the card says "choose Pair" instead."""
+    return {"mac": mac, "name": name, "press": "select" if pads_connected else None}
+
+
 def is_controller(name, icon=None, klass=None, appearance=None):
     """Looser test for labelling the device list."""
     if is_gamepad(icon, klass, appearance):
@@ -172,7 +213,8 @@ class BlueZ:
         self.job_lock = threading.Lock()
         # Automatic pairing (see autopair_loop)
         self.policy = None          # () -> (allowed: bool, mode: "auto" | "offer")
-        self.seen = {}              # mac -> last time it was heard while discovering
+        self.seen = {}              # mac -> [first, last, count] heard while discovering
+        self.recently_paired = {}   # mac -> last time BlueZ had it paired or connected
         self.fails = {}             # mac -> consecutive failed automatic pairings
         self.offered = {}           # mac -> time we last offered it to the user
         self.declined = {}          # mac -> time the user said "not now"
@@ -226,6 +268,8 @@ class BlueZ:
             return False
         self.error = None
         for d in [dict(ifs[DEVICE]) for ifs in self.objects.values() if DEVICE in ifs]:
+            if d.get("Address") and any(d.get(k) for k in ("Paired", "Trusted", "Connected")):
+                self.recently_paired[str(d["Address"])] = time.time()
             if d.get("Connected") and is_controller(str(d.get("Name", "")), d.get("Icon"), d.get("Class"),
                                                     d.get("Appearance")):
                 threading.Thread(target=self._heal_input, args=(str(d["Address"]), 12), daemon=True).start()
@@ -266,7 +310,7 @@ class BlueZ:
         if DEVICE in ifaces:
             mac = str(ifaces[DEVICE].get("Address", ""))
             if self.scanning() and "RSSI" in ifaces[DEVICE]:
-                self.seen[mac] = time.time()
+                note_seen(self.seen, mac, time.time())
             self.hub.publish("bt", {"event": "found", "mac": mac})
 
     def _on_removed(self, path, ifaces):
@@ -290,7 +334,13 @@ class BlueZ:
                 entry.pop(str(k), None)
             dev = dict(self.objects.get(path, {}).get(DEVICE, {}))
         if iface == DEVICE and "RSSI" in changed and dev.get("Address"):
-            self.seen[str(dev["Address"])] = time.time()  # heard it advertising just now
+            note_seen(self.seen, str(dev["Address"]), time.time())  # heard it advertising just now
+        if iface == DEVICE and dev.get("Address") and any(dev.get(k) for k in ("Paired", "Trusted", "Connected")):
+            mac = str(dev["Address"])
+            self.recently_paired[mac] = time.time()
+            if mac in self.offered:  # it got paired some other way: take the card down
+                self.offered.pop(mac, None)
+                self.hub.publish("pairoffer_withdrawn", {"mac": mac})
         if iface == DEVICE and "Connected" in changed and bool(before.get("Connected")) != bool(changed["Connected"]):
             name = str(dev.get("Alias") or dev.get("Name") or dev.get("Address") or "Device")
             ctl = is_controller(name, dev.get("Icon"), dev.get("Class"), dev.get("Appearance"))
@@ -429,6 +479,7 @@ class BlueZ:
                 return True, "Disconnected"
             if verb == "remove":
                 self._call(self.adapter, ADAPTER, "RemoveDevice", dbus.ObjectPath(path), timeout=10)
+                self.recently_paired.pop(mac, None)  # the user wants to pair it again
                 return True, "Removed"
         except Exception as e:
             return False, friendly(e)
@@ -461,7 +512,9 @@ class BlueZ:
             self.job = PairJob()
             self.job.mac, self.job.name, self.job.state, self.job.started = mac, name, "running", time.time()
             self.job.auto = auto
-        self.offered.pop(mac, None)
+        if self.offered.pop(mac, None):
+            self.hub.publish("pairoffer_withdrawn", {"mac": mac})
+        self.recently_paired.pop(mac, None)
         threading.Thread(target=self._pair_worker, args=(self.job,), daemon=True).start()
         return self.job.as_dict()
 
@@ -473,18 +526,12 @@ class BlueZ:
 
     # ------------------------------------------------------------ automatic pairing
     def _candidates(self):
-        """Unpaired gamepads heard advertising in the last 15 s, i.e. in pairing mode."""
+        """Gamepads genuinely in pairing mode right now (see offer_candidate)."""
         now = time.time()
-        out = []
         with self.lock:
             items = [dict(ifs[DEVICE]) for ifs in self.objects.values() if DEVICE in ifs]
-        for d in items:
-            mac = str(d.get("Address", ""))
-            if not mac or d.get("Paired") or d.get("Bonded") or now - self.seen.get(mac, 0) > 15:
-                continue
-            if is_gamepad(d.get("Icon"), d.get("Class"), d.get("Appearance")):
-                out.append((mac, str(d.get("Alias") or d.get("Name") or "Controller")))
-        return out
+        return [(str(d["Address"]), str(d.get("Alias") or d.get("Name") or "Controller"))
+                for d in items if offer_candidate(d, self.seen, now, self.recently_paired)]
 
     def autopair_loop(self):
         """Low-duty background discovery, so a controller in pairing mode is
@@ -493,7 +540,7 @@ class BlueZ:
         mode "auto"  (nothing connected): scan 10 s of every 25 s and pair the
                      first gamepad found, like a console does.
         mode "offer" (a controller or keyboard is connected): scan 8 s of every
-                     60 s and only offer the new gamepad; the user decides.
+                     24 s and only offer the new gamepad; the user decides.
         The policy hook turns this off during streams (inquiry scans add input
         lag to connected controllers) and while asleep (unless no controller
         has ever been paired)."""
@@ -512,7 +559,7 @@ class BlueZ:
                         self.stop_scan()
                     continue
                 if now >= next_scan and not self.scanning():
-                    dur, period = (10, 25) if mode == "auto" else (8, 60)
+                    dur, period = (10, 25) if mode == "auto" else (8, 24)
                     self.start_scan(dur, background=True)
                     next_scan = now + period
                 for mac, name in self._candidates():
@@ -524,7 +571,8 @@ class BlueZ:
                     if mode == "offer" and now - self.offered.get(mac, 0) > 120 \
                             and now - self.declined.get(mac, 0) > 600:
                         self.offered[mac] = now
-                        self.hub.publish("pairoffer", {"mac": mac, "name": name})
+                        pads = self.input.pad_count() > 0 if (self.input and self.input.available) else False
+                        self.hub.publish("pairoffer", offer_payload(mac, name, pads))
             except Exception as e:
                 self.log(f"bluetooth: autopair: {e!r}")
                 time.sleep(5)
@@ -802,7 +850,7 @@ class MockBT:
     def simulate(self, what):
         """Dev helper for the UI (LANTERN_MOCK=1): fake an automatic pairing or an offer."""
         if what == "offer":
-            self.hub.publish("pairoffer", {"mac": "AA:BB:CC:00:11:55", "name": "Xbox Wireless Controller"})
+            self.hub.publish("pairoffer", offer_payload("AA:BB:CC:00:11:55", "Xbox Wireless Controller", False))
             return
         mac, name = "AA:BB:CC:00:11:66", "DualSense Wireless Controller"
 

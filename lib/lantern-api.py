@@ -1214,6 +1214,8 @@ CEC = lantern_cec.CEC(log=log, mock=MOCK)
 POWER = lantern_power.Power(hub, CEC, STATE_DIR, load_settings, log=log)
 INPUT.gate = POWER.gate
 INPUT.on_activity = POWER.on_activity
+INPUT.family_hint = lambda: lantern_input.family_from_names(
+    [d["name"] for d in BT.devices() if d["paired"] and d["controller"]])
 
 
 def bt_policy():

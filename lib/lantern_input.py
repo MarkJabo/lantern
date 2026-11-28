@@ -36,6 +36,31 @@ BUS_BLUETOOTH, BUS_CEC = 0x05, 0x1E
 VENDOR_FAMILY = {0x054C: "ps"}  # Sony. Everything else gets Xbox-style names.
 
 
+PS_NAMES = ("dualsense", "dualshock")
+
+
+def family_from_names(names):
+    """Button-name family from controller names, e.g. the Bluetooth controllers
+    this Pi has paired. A Sony pad also calls itself just "Wireless Controller"."""
+    for n in names or ():
+        low = (n or "").lower()
+        if any(k in low for k in PS_NAMES) or low.strip() == "wireless controller":
+            return "ps"
+    return "xbox" if names else None
+
+
+def choose_family(pads, last_used, remembered, hint):
+    """Which button names to show. Never mixes families on one screen.
+
+    pads:       families of the controllers connected now, in order
+    last_used:  family of the controller pressed most recently
+    remembered: family of the last controller that was connected at all
+    hint:       family guessed from paired controllers (when nothing ever connected)"""
+    if pads:
+        return last_used if last_used in pads else pads[0]
+    return last_used or remembered or hint or "xbox"
+
+
 def _key_map():
     return {
         E.BTN_SOUTH: "a", E.BTN_EAST: "b", E.BTN_TL: "lb", E.BTN_TR: "rb", E.BTN_START: "start",
@@ -118,6 +143,8 @@ class InputBridge:
         self.ignored = {}    # path -> ident, for devices we don't care about
         self.state = set()   # combined pad buttons currently held
         self.last_family = None
+        self.remembered_family = None   # last controller that was connected, kept after it leaves
+        self.family_hint = None         # () -> "ps" | "xbox" | None, from paired controllers (set by the API)
         self.lock = threading.Lock()
         self.sel = selectors.DefaultSelector()
         # Hooks set by the API:
@@ -138,8 +165,13 @@ class InputBridge:
             devs = list(self.devices.values())
         pads = [{"name": d.name, "mac": d.uniq, "bluetooth": d.bluetooth, "family": d.family,
                  "battery": d.battery()} for d in devs if d.kind == "pad"]
-        family = self.last_family if self.last_family in {p["family"] for p in pads} else \
-            (pads[0]["family"] if pads else "xbox")
+        hint = None
+        if not pads and not self.last_family and not self.remembered_family and self.family_hint:
+            try:
+                hint = self.family_hint()
+            except Exception:
+                hint = None
+        family = choose_family([p["family"] for p in pads], self.last_family, self.remembered_family, hint)
         return {"available": self.available, "error": self.error, "pads": pads, "family": family,
                 "keyboards": [d.name for d in devs if d.kind == "keyboard"]}
 
@@ -213,6 +245,8 @@ class InputBridge:
                 continue
             with self.lock:
                 self.devices[path] = d
+            if kind == "pad":
+                self.remembered_family = d.family
             self.sel.register(dev.fd, selectors.EVENT_READ, path)
             if kind != "remote":
                 changed = True

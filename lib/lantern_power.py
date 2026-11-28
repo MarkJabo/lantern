@@ -164,8 +164,10 @@ class Power:
                     self.wake(f"controller: {button}", switch_input=self.state == "asleep" or button == "home")
                     self.swallowed.add(button)
                     return False
-                if button == "home":
-                    self.tv_on("Home button")  # the Home / PS / Xbox button always brings Lantern to the screen
+                if button == "home" and self.mode == "launcher":
+                    # The Home / PS / Xbox button brings Lantern to the screen. Not
+                    # during a game: there the button belongs to the game.
+                    self.tv_on("Home button")
                 return True
             if button in self.swallowed:
                 self.swallowed.discard(button)
