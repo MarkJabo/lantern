@@ -76,6 +76,14 @@ class Volume:
             self.target = None
             self.source = source
             self.cv.notify()
+            predicted = None if self.level is None else \
+                max(0, min(100, self.level + self.pending * (1 if self.backend == "cec" else PI_STEP)))
+        # Show the change right away; the worker reports the real level after the round trip.
+        if predicted is not None:
+            try:
+                self.hub.publish("volume", {**self.status(), "level": predicted, "muted": False, "source": source})
+            except Exception:
+                pass
 
     def set_level(self, level, source="ui"):
         with self.cv:
