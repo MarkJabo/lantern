@@ -1268,7 +1268,7 @@ function closeMoment() {
   $("#moment").className = "layer";
   if (!topLayer()) focusEl(defaultFocus());
 }
-let offerData = null, offerTimer;
+let offerData = null, offerTimer, offerReturn = null;
 function showOffer(d) {
   if (Onb.handleOffer(d)) return;
   if ($("#moment.open") || ($("#scrim.open") && $("#btpair-progress"))) return;
@@ -1281,12 +1281,20 @@ function showOffer(d) {
   o.classList.add("open");
   $("#offer-yes").onclick = acceptOffer;
   $("#offer-no").onclick = dismissOffer;
-  clearTimeout(offerTimer); offerTimer = setTimeout(() => { if (offerData === d) hideOffer(); }, 30000);
+  // No controller connected (only a keyboard or TV remote): whoever is here is
+  // almost certainly adding one, and OK must pair it, not start whatever game
+  // happens to be focused. So the card takes focus; Back returns it.
+  if (!d.press && !topLayer()) {
+    offerReturn = document.activeElement?.closest("#offer") ? offerReturn : document.activeElement;
+    focusEl($("#offer-yes"));
+  }
+  clearTimeout(offerTimer); offerTimer = setTimeout(() => { if (offerData === d) hideOffer(); }, 60000);
 }
 function hideOffer() {
   const had = document.activeElement?.closest("#offer");
   $("#offer").classList.remove("open"); offerData = null;
-  if (had) focusEl(defaultFocus());
+  if (had) focusEl(offerReturn && document.contains(offerReturn) ? offerReturn : defaultFocus());
+  offerReturn = null;
 }
 function offerStillValid() {
   // Already paired some other way (say from the Controllers page)? Then the card is stale.
