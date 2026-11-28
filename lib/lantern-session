@@ -67,8 +67,12 @@ while true; do
   if [ -f "$HOME/.config/lantern/chromium-flags" ]; then
     mapfile -t EXTRA < <(grep -v '^\s*\(#\|$\)' "$HOME/.config/lantern/chromium-flags")
   fi
+  # GPU compositing and rasterization are already on here (Raspberry Pi OS's
+  # /etc/chromium.d enables them; ANGLE on V3D), so no GPU flags are needed.
   # Optional environment for cage itself (wlroots variables, CAGE_ARGS), for
-  # troubleshooting: ~/.config/lantern/cage.env, shell syntax.
+  # troubleshooting: ~/.config/lantern/cage.env, shell syntax. Read in a
+  # subshell, so nothing in it outlives this one launch.
+  (
   CAGE_ARGS="-s"
   if [ -f "$HOME/.config/lantern/cage.env" ]; then
     set -a
@@ -77,9 +81,7 @@ while true; do
     set +a
   fi
   read -ra cage_args <<<"$CAGE_ARGS"
-  # GPU compositing and rasterization are already on here (Raspberry Pi OS's
-  # /etc/chromium.d enables them; ANGLE on V3D), so no GPU flags are needed.
-  cage "${cage_args[@]}" -- "$BROWSER" \
+  exec cage "${cage_args[@]}" -- "$BROWSER" \
     --kiosk --app="$URL" \
     --ozone-platform=wayland \
     --user-data-dir="$HOME/.local/share/lantern/chromium" \
@@ -90,6 +92,7 @@ while true; do
     --disable-session-crashed-bubble --hide-crash-restore-bubble \
     "${EXTRA[@]}" \
     >>"$STATE/kiosk.log" 2>&1
+  )
 
   kind="$(cat "$STATE/intent.kind" 2>/dev/null || echo none)"
   log "kiosk closed, intent=$kind"
