@@ -1,15 +1,19 @@
 """
-Gamepad input bridge.
+Input bridge.
 
 Chromium's Gamepad API inside cage loses controllers that disconnect and
 reconnect, so the API reads /dev/input/event* itself (python3-evdev) and
 streams normalized button events to the UI over Server-Sent Events:
 
-    up down left right a b lb rb start
+    up down left right a b lb rb start select y home
 
 Each event is a transition of the combined state of every connected pad
 (press on one pad, release on another is handled correctly), so the UI
 does key-repeat itself and a press never fires twice.
+
+It also keeps track of keyboards and the TV remote (HDMI-CEC shows up as an
+input device too), only to know that someone is there: keyboards reach the
+UI through cage as normal key events, so the bridge never forwards them.
 """
 
 import glob
@@ -25,33 +29,77 @@ except ImportError:  # not installed, or not Linux (mock mode on a dev PC)
     evdev = None
     E = None
 
-BUTTONS = ("up", "down", "left", "right", "a", "b", "lb", "rb", "start")
+BUTTONS = ("up", "down", "left", "right", "a", "b", "lb", "rb", "start", "select", "y", "home")
 STICK_ON, STICK_OFF = 0.55, 0.35  # hysteresis so a resting stick doesn't chatter
-SKIP_NAMES = ("touchpad", "motion sensors", "consumer control", "system control")
+SKIP_NAMES = ("touchpad", "motion sensors", "consumer control", "system control", "mouse")
+BUS_BLUETOOTH, BUS_CEC = 0x05, 0x1E
+VENDOR_FAMILY = {0x054C: "ps"}  # Sony. Everything else gets Xbox-style names.
 
 
 def _key_map():
     return {
         E.BTN_SOUTH: "a", E.BTN_EAST: "b", E.BTN_TL: "lb", E.BTN_TR: "rb", E.BTN_START: "start",
+        E.BTN_SELECT: "select", E.BTN_MODE: "home",
+        # The top face button (Triangle / Y). Drivers disagree on NORTH vs WEST
+        # for Xbox pads, and X/Square does nothing in Lantern, so accept both.
+        E.BTN_NORTH: "y", E.BTN_WEST: "y",
         E.BTN_DPAD_UP: "up", E.BTN_DPAD_DOWN: "down", E.BTN_DPAD_LEFT: "left", E.BTN_DPAD_RIGHT: "right",
     }
 
 
-class Pad:
-    def __init__(self, dev, ident):
+def _remote_map():
+    # Only keys Chromium wouldn't understand on its own. The TV remote's arrows,
+    # Enter and Back already arrive in the UI as ordinary key presses.
+    return {E.KEY_OK: "a", E.KEY_SELECT: "a", E.KEY_EXIT: "b"}
+
+
+def _battery_dir(path):
+    """sysfs power_supply of the device behind /dev/input/eventN, if it reports one."""
+    try:
+        node = os.path.realpath(f"/sys/class/input/{os.path.basename(path)}/device")
+    except OSError:
+        return None
+    for _ in range(4):
+        ps = os.path.join(node, "power_supply")
+        if os.path.isdir(ps):
+            for name in os.listdir(ps):
+                if os.path.exists(os.path.join(ps, name, "capacity")):
+                    return os.path.join(ps, name)
+        node = os.path.dirname(node)
+    return None
+
+
+class Device:
+    def __init__(self, dev, ident, kind):
         self.dev = dev
         self.ident = ident
+        self.kind = kind  # pad | keyboard | remote
         self.name = dev.name
         self.uniq = (dev.uniq or "").upper()
-        self.bluetooth = dev.info.bustype == 0x05
+        self.bluetooth = dev.info.bustype == BUS_BLUETOOTH
+        self.family = VENDOR_FAMILY.get(dev.info.vendor, "xbox")
+        self.battery_dir = _battery_dir(dev.path) if kind == "pad" else None
         self.held = set()  # (source, button)
         self.axes = {}
-        for code in (E.ABS_X, E.ABS_Y):
-            try:
-                info = dev.absinfo(code)
-                self.axes[code] = ((info.min + info.max) / 2, max(1, (info.max - info.min) / 2))
-            except Exception:
-                pass
+        if kind == "pad":
+            for code in (E.ABS_X, E.ABS_Y):
+                try:
+                    info = dev.absinfo(code)
+                    self.axes[code] = ((info.min + info.max) / 2, max(1, (info.max - info.min) / 2))
+                except Exception:
+                    pass
+
+    def battery(self):
+        if not self.battery_dir:
+            return None
+        try:
+            with open(os.path.join(self.battery_dir, "capacity")) as f:
+                cap = int(f.read().strip())
+            with open(os.path.join(self.battery_dir, "status")) as f:
+                status = f.read().strip()
+            return {"level": cap, "charging": status in ("Charging", "Full")}
+        except (OSError, ValueError):
+            return None
 
     def buttons(self):
         return {b for _, b in self.held}
@@ -66,13 +114,20 @@ class InputBridge:
         self.mock = mock
         self.available = evdev is not None and not mock and os.path.isdir("/dev/input")
         self.error = None if self.available else ("python3-evdev not installed" if evdev is None else "mock")
-        self.pads = {}       # path -> Pad
-        self.ignored = {}    # path -> ident, for devices that aren't gamepads
-        self.state = set()   # combined buttons currently held
+        self.devices = {}    # path -> Device
+        self.ignored = {}    # path -> ident, for devices we don't care about
+        self.state = set()   # combined pad buttons currently held
+        self.last_family = None
         self.lock = threading.Lock()
         self.sel = selectors.DefaultSelector()
+        # Hooks set by the API:
+        #   gate(button, down) -> bool: False swallows the event (e.g. the press that wakes Lantern)
+        #   on_activity(kind, button): any key press from any device we watch
+        self.gate = None
+        self.on_activity = None
         if self.available:
             self.keymap = _key_map()
+            self.remotemap = _remote_map()
 
     # ------------------------------------------------------------ public
     def start(self):
@@ -80,13 +135,27 @@ class InputBridge:
 
     def status(self):
         with self.lock:
-            return {"available": self.available, "error": self.error,
-                    "pads": [{"name": p.name, "mac": p.uniq, "bluetooth": p.bluetooth} for p in self.pads.values()]}
+            devs = list(self.devices.values())
+        pads = [{"name": d.name, "mac": d.uniq, "bluetooth": d.bluetooth, "family": d.family,
+                 "battery": d.battery()} for d in devs if d.kind == "pad"]
+        family = self.last_family if self.last_family in {p["family"] for p in pads} else \
+            (pads[0]["family"] if pads else "xbox")
+        return {"available": self.available, "error": self.error, "pads": pads, "family": family,
+                "keyboards": [d.name for d in devs if d.kind == "keyboard"]}
 
     def has_pad(self, mac):
         mac = mac.upper()
         with self.lock:
-            return any(p.uniq == mac for p in self.pads.values())
+            return any(d.kind == "pad" and d.uniq == mac for d in self.devices.values())
+
+    def someone_connected(self):
+        """A controller or keyboard is plugged in or connected (the TV remote doesn't count)."""
+        with self.lock:
+            return any(d.kind in ("pad", "keyboard") for d in self.devices.values())
+
+    def pad_count(self):
+        with self.lock:
+            return sum(1 for d in self.devices.values() if d.kind == "pad")
 
     # ------------------------------------------------------------ internals
     @staticmethod
@@ -97,24 +166,32 @@ class InputBridge:
         except OSError:
             return None
 
-    def _is_gamepad(self, dev):
-        if any(s in dev.name.lower() for s in SKIP_NAMES):
-            return False
+    def _classify(self, dev):
+        name = dev.name.lower()
         keys = set(dev.capabilities().get(E.EV_KEY, []))
-        return E.BTN_SOUTH in keys or E.BTN_GAMEPAD in keys
+        if dev.info.bustype == BUS_CEC:
+            return "remote"
+        if any(s in name for s in SKIP_NAMES):
+            return None
+        if E.BTN_SOUTH in keys or E.BTN_GAMEPAD in keys:
+            return "pad"
+        letters = {getattr(E, f"KEY_{c}") for c in "QWERTYUIOPASDFGHJKLZXCVBNM"}
+        if len(keys & letters) >= 20:
+            return "keyboard"
+        return None
 
     def _scan(self):
         paths = set(glob.glob("/dev/input/event*"))
         changed = False
-        for path in list(self.pads):
-            if path not in paths or self._node_id(path) != self.pads[path].ident:
+        for path in list(self.devices):
+            if path not in paths or self._node_id(path) != self.devices[path].ident:
                 self._drop(path)
                 changed = True
         for path in list(self.ignored):
             if path not in paths or self._node_id(path) != self.ignored[path]:
                 del self.ignored[path]
         for path in sorted(paths):
-            if path in self.pads or path in self.ignored:
+            if path in self.devices or path in self.ignored:
                 continue
             ident = self._node_id(path)
             try:
@@ -125,33 +202,35 @@ class InputBridge:
                     self.error = "No permission to read /dev/input (is the user in the 'input' group?)"
                 continue
             try:
-                if not self._is_gamepad(dev):
+                kind = self._classify(dev)
+                if not kind:
                     dev.close()
                     self.ignored[path] = ident
                     continue
-                pad = Pad(dev, ident)
+                d = Device(dev, ident, kind)
             except OSError:
                 dev.close()
                 continue
             with self.lock:
-                self.pads[path] = pad
+                self.devices[path] = d
             self.sel.register(dev.fd, selectors.EVENT_READ, path)
-            changed = True
+            if kind != "remote":
+                changed = True
         if changed:
             self._publish_pads()
             self._recompute()
 
     def _drop(self, path):
         with self.lock:
-            pad = self.pads.pop(path, None)
-        if not pad:
+            d = self.devices.pop(path, None)
+        if not d:
             return
         try:
-            self.sel.unregister(pad.dev.fd)
+            self.sel.unregister(d.dev.fd)
         except Exception:
             pass
         try:
-            pad.dev.close()
+            d.dev.close()
         except Exception:
             pass
 
@@ -161,51 +240,67 @@ class InputBridge:
     def _recompute(self):
         with self.lock:
             now = set()
-            for p in self.pads.values():
-                now |= p.buttons()
+            for d in self.devices.values():
+                now |= d.buttons()
         for b in BUTTONS:
             if (b in now) != (b in self.state):
-                self.hub.publish("input", {"b": b, "down": b in now, "t": time.time()})
+                down = b in now
+                if self.gate is None or self.gate(b, down):
+                    self.hub.publish("input", {"b": b, "down": down, "family": self.last_family})
         self.state = now
 
-    def _handle(self, pad, ev):
+    def _activity(self, kind, button=None):
+        if self.on_activity:
+            try:
+                self.on_activity(kind, button)
+            except Exception:
+                pass
+
+    def _handle(self, d, ev):
         if ev.type == E.EV_KEY:
-            b = self.keymap.get(ev.code)
-            if not b or ev.value == 2:  # 2 = kernel autorepeat; the UI does its own
+            if ev.value == 2:  # kernel autorepeat; the UI does its own
+                return False
+            if d.kind == "keyboard":
+                if ev.value:
+                    self._activity("keyboard")
+                return False
+            b = (self.remotemap if d.kind == "remote" else self.keymap).get(ev.code)
+            if ev.value:
+                if d.kind == "pad":
+                    self.last_family = d.family
+                self._activity(d.kind, b)
+            if not b:
                 return False
             key = ("key", b)
             if ev.value:
-                pad.held.add(key)
+                d.held.add(key)
             else:
-                pad.held.discard(key)
+                d.held.discard(key)
             return True
-        if ev.type == E.EV_ABS:
-            if ev.code == E.ABS_HAT0X:
-                pad.held -= {("hat", "left"), ("hat", "right")}
-                if ev.value < 0:
-                    pad.held.add(("hat", "left"))
-                elif ev.value > 0:
-                    pad.held.add(("hat", "right"))
+        if ev.type == E.EV_ABS and d.kind == "pad":
+            if ev.code in (E.ABS_HAT0X, E.ABS_HAT0Y):
+                neg, pos = ("left", "right") if ev.code == E.ABS_HAT0X else ("up", "down")
+                d.held -= {("hat", neg), ("hat", pos)}
+                if ev.value:
+                    d.held.add(("hat", neg if ev.value < 0 else pos))
+                    self.last_family = d.family
+                    self._activity("pad", neg if ev.value < 0 else pos)
                 return True
-            if ev.code == E.ABS_HAT0Y:
-                pad.held -= {("hat", "up"), ("hat", "down")}
-                if ev.value < 0:
-                    pad.held.add(("hat", "up"))
-                elif ev.value > 0:
-                    pad.held.add(("hat", "down"))
-                return True
-            if ev.code in pad.axes:
-                center, half = pad.axes[ev.code]
+            if ev.code in d.axes:
+                center, half = d.axes[ev.code]
                 v = (ev.value - center) / half
                 neg, pos = ("left", "right") if ev.code == E.ABS_X else ("up", "down")
-                before = set(pad.held)
+                before = set(d.held)
                 for name, sign in ((neg, -1), (pos, 1)):
                     k = ("stick", name)
                     if v * sign > STICK_ON:
-                        pad.held.add(k)
+                        d.held.add(k)
                     elif v * sign < STICK_OFF:
-                        pad.held.discard(k)
-                return pad.held != before
+                        d.held.discard(k)
+                if d.held - before:
+                    self.last_family = d.family
+                    self._activity("pad")
+                return d.held != before
         return False
 
     def run(self):
@@ -220,24 +315,26 @@ class InputBridge:
                 except Exception as e:  # never let a weird device kill the bridge
                     self.error = f"scan: {e}"
                 last_scan = now
-            if not self.pads:
+            if not self.devices:
                 time.sleep(1.0)
                 continue
             for key, _ in self.sel.select(timeout=1.0):
                 path = key.data
-                pad = self.pads.get(path)
-                if not pad:
+                d = self.devices.get(path)
+                if not d:
                     continue
                 dirty = False
                 try:
-                    for ev in pad.dev.read():
-                        dirty |= self._handle(pad, ev)
+                    for ev in d.dev.read():
+                        dirty |= self._handle(d, ev)
                 except BlockingIOError:
                     pass
                 except OSError:
                     # Unplugged / Bluetooth dropped. Release whatever it held.
+                    kind = d.kind
                     self._drop(path)
-                    self._publish_pads()
+                    if kind != "remote":
+                        self._publish_pads()
                     dirty = True
                 except Exception as e:  # a bug here must not stop controller input for good
                     self.error = f"read: {e!r}"
