@@ -32,9 +32,9 @@ class ScanSchedule(unittest.TestCase):
         self.assertEqual(mode, "offer")
         self.assertIsNone(duty)    # but nothing in the background
 
-    def test_gentle_on_the_controllers_page(self):
-        on, period = sched(pads=1, someone=True, watching=True)[2]
-        self.assertLessEqual(on / period, 0.2)
+    def test_not_even_on_the_controllers_page(self):
+        # The page shows dropouts; its own scanning mustn't cause them.
+        self.assertEqual(sched(pads=1, someone=True, watching=True), (True, "offer", None))
 
     def test_often_when_no_controller_is_connected(self):
         self.assertEqual(sched(pads=0, someone=False), (True, "auto", (10, 25)))

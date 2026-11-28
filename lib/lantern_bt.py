@@ -155,9 +155,9 @@ def scan_schedule(screen, asleep, has_paired_controller, pads, someone_connected
       screen != "launcher" (a game is streaming)  -> never, not even a user's scan
       asleep with a controller paired             -> never
       no controller connected                     -> often (10/25 s auto-pair, 8/24 s offer)
-      a controller connected                      -> no background scans, except a gentle
-                                                     6/30 s while the Controllers page or
-                                                     setup is open (Scan still works there)
+      a controller connected                      -> no background scans, not even on the
+                                                     Controllers page (a scan there caused the
+                                                     very dropouts the page counts); Scan works
     Returns (allowed, mode, duty). allowed=False stops every scan; duty=None
     means no background scans but leaves a user's Scan alone. mode "auto"
     pairs by itself, "offer" only offers (a controller or keyboard is connected)."""
@@ -168,7 +168,7 @@ def scan_schedule(screen, asleep, has_paired_controller, pads, someone_connected
     mode = "offer" if someone_connected else "auto"
     if pads == 0:
         return True, mode, (10, 25) if mode == "auto" else (8, 24)
-    return True, mode, (6, 30) if watching else None
+    return True, mode, None
 
 
 def offer_payload(mac, name, pads_connected):
