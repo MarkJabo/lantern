@@ -54,8 +54,9 @@ On a game, hold A (or press Y / Triangle) to set resolution, frame rate, bitrate
 
 - **HDMI-CEC.** Lantern registers as a playback device and uses whichever HDMI port has the TV on it. Picking up a controller while Lantern is asleep turns the TV on and switches it to Lantern. So does the Xbox / PS button at any time. A controller that connects while Lantern is awake doesn't take over the TV. Check the status in **Settings → TV connection**. CEC must be turned on in the TV's own settings (often under a brand name like Anynet+, Bravia Sync or SimpLink).
 - **Screensaver** (Settings, default 5 minutes): the home screen fades into slowly drifting light. Never during a game.
-- **Sleep** (Power menu, or after the idle time in Settings, default 20 minutes): turns the TV off, dims Lantern and pauses background work. Idle time only counts on the home screen, never during a game. If the TV is clearly showing another device, idle sleep leaves it on. Turning the TV off with its own remote puts Lantern to sleep too. Any button wakes it, and that press doesn't do anything else.
+- **Sleep** (Power menu, or after the idle time in Settings, default 20 minutes): turns the TV off, dims Lantern and pauses background work. With **Turn off all HDMI devices on sleep** (default on), the standby goes to every HDMI device, so a soundbar on ARC turns off too, and it's asked to come back on when Lantern wakes. Idle time only counts on the home screen, never during a game. If the TV is clearly showing another device, idle sleep leaves it on. Turning the TV off with its own remote puts Lantern to sleep too. Any button wakes it, and that press doesn't do anything else.
 - **Sleep timer** (Power menu): 30–120 minutes, shown as a countdown in the top bar. It runs during games too: when it's up, the stream ends (the game keeps running on the PC unless *Close the game on the PC when you leave* is on) and Lantern sleeps.
+- **Bluetooth scanning** shares the Pi's radio with connected controllers (while it scans, a DualSense's reports drop from ~88/s to ~15/s). So Lantern never scans during a game, doesn't scan in the background while a controller is connected (except gently on the Controllers page and the setup screen), and only scans often when no controller is connected.
 - **Wake-on-LAN.** Lantern remembers each PC's network card while the PC is on, and wakes the selected PC when Lantern wakes. Offline PCs have a **Wake PC** button. It only works on your home network, not over Tailscale, and the PC needs Wake-on-LAN turned on in its BIOS and network adapter settings.
 
 ## Updating
@@ -107,7 +108,7 @@ Everything personal stays on the Pi: PCs, settings and per-game settings in `~/.
 
 ## Development
 
-`LANTERN_MOCK=1 python3 lib/lantern-api.py` runs the API without any of the hardware tools, for UI work on another computer. Point `LANTERN_CONF` and `LANTERN_STATE` at a folder outside the repo (or at `./.dev/`, which is ignored by git).
+`python3 -m unittest discover tests` runs the unit tests (no hardware needed). `LANTERN_MOCK=1 python3 lib/lantern-api.py` runs the API without any of the hardware tools, for UI work on another computer. Point `LANTERN_CONF` and `LANTERN_STATE` at a folder outside the repo (or at `./.dev/`, which is ignored by git).
 
 ## Uninstall
 
