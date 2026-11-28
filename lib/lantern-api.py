@@ -1253,21 +1253,26 @@ def prelaunch(address, app, settings):
     if MOCK:
         time.sleep(1.5)
         return True
-    if settings.get("hdr"):
-        return False  # Moonlight negotiates HDR details on launch; leave it to Moonlight
     app_id = APP_IDS.get(address, {}).get(app)
     if not app_id or HOST_RUNNING.get(address):
         return False
     try:
         w, h = str(settings["resolution"]).split("x")
         mask, channels = AUDIO_INFO.get(settings.get("audio"), AUDIO_INFO["stereo"])
-        q = urllib.parse.urlencode({
+        params = {
             "appid": app_id, "mode": f"{w}x{h}x{settings['fps']}", "additionalStates": 1,
             "sops": 1 if settings.get("game_optimization", True) else 0,
-            "rikey": os.urandom(16).hex(), "rikeyid": random.randint(1, 2 ** 31 - 1),
+            "rikey": os.urandom(16).hex(), "rikeyid": random.randint(1, 2 ** 31 - 1)}
+        if settings.get("hdr"):
+            # The same fixed values Moonlight sends when HDR is on.
+            params.update({"hdrMode": 1, "clientHdrCapVersion": 0, "clientHdrCapSupportedFlagsInUint32": 0,
+                           "clientHdrCapMetaDataId": "NV_STATIC_METADATA_TYPE_1",
+                           "clientHdrCapDisplayData": "0x0x0x0x0x0x0x0x0x0x0"})
+        params.update({
             "localAudioPlayMode": 1 if settings.get("audio_on_host") else 0,
             "surroundAudioInfo": (mask << 16) | channels, "remoteControllersBitmap": 1,
             "gcmap": 1, "gcpersist": 0, "corever": 1})
+        q = urllib.parse.urlencode(params)
         xml = host_https(address, f"/launch?{q}", timeout=40).decode(errors="replace")
     except Exception as e:
         log(f"prelaunch {app}: {e!r}")
