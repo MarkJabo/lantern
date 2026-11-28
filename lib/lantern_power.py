@@ -42,6 +42,11 @@ class Power:
         self.last_tv_poll = 0
         self.claimed = False              # Lantern made itself the TV's active input (CEC)
         self.hdmi_blip = 0                # last time the HDMI connection dropped
+        # Lantern "owns" the TV after turning it on or switching it to Lantern,
+        # until anything happens on the TV itself (an HDMI blip, its remote).
+        # Idle sleep only turns the TV off while Lantern owns it.
+        self.tv_owned = False
+        self.dormant = False              # idle past the sleep time, but left the TV alone
         self._hdmi_was = True
         self.lock = threading.RLock()
         # Hooks set by the API
@@ -98,6 +103,7 @@ class Power:
             self.log(f"cec: switching the TV to Lantern ({why or 'wake'})")
             self.last_tv_on = time.time()
             self.claimed = True  # we just made ourselves the TV's active input
+            self.tv_owned = True
             audio = bool(self.settings().get("standby_all", True))
             threading.Thread(target=self.cec.tv_on, kwargs={"audio": audio}, daemon=True).start()
 
@@ -127,12 +133,7 @@ class Power:
         """Standby the TV, unless someone may be watching something else:
         Lantern dozing off mustn't turn off another device's show.
         Choosing Sleep in the menu always turns the TV off."""
-        if reason != "menu":
-            # Many TVs briefly drop the HDMI signal when you switch inputs, so a
-            # blip since anyone last used Lantern means it may not be on screen.
-            if self.hdmi_blip > self.last_input:
-                self.log("power: not turning the TV off (its input may have been switched away)")
-                return
+        if reason not in ("menu", "timer"):
             # A playback device (another streaming box) saying it's on screen.
             # Soundbars (logical address 5) answer for themselves regardless,
             # and the TV answers 0.0.0.0, so neither tells us anything.
@@ -181,6 +182,8 @@ class Power:
     def on_activity(self, kind, button=None):
         with self.lock:
             self.last_input = time.time()
+            if kind == "remote":
+                self.tv_owned = False  # someone is using the TV's own remote
             # Controller presses are handled (and swallowed) in gate(); the
             # keyboard and TV remote reach the UI directly, so wake here.
             # The TV's own remote never switches the input: its keys only reach
@@ -235,6 +238,7 @@ class Power:
         hdmi = self._hdmi_connected()
         if not hdmi and self._hdmi_was:
             self.hdmi_blip = now
+            self.tv_owned = False  # input switched or TV turned off: not ours to turn off any more
         self._hdmi_was = hdmi
         with self.lock:
             if mode != self.mode:
@@ -259,10 +263,19 @@ class Power:
 
             idle = now - self.last_input
             ss, sl = self._minutes("screensaver"), self._minutes("sleep_after")
+            if idle < (sl or 10 ** 9) * 60:
+                self.dormant = False
             if self.state == "awake" and ss and idle >= ss * 60 and (not sl or ss < sl):
                 self._set_state("screensaver", "idle")
-            if self.state in ("awake", "screensaver") and sl and idle >= sl * 60:
-                self.sleep("idle")
+            if self.state in ("awake", "screensaver") and sl and idle >= sl * 60 and not self.dormant:
+                if self.tv_owned or self._tv_shows_lantern():
+                    self.sleep("idle")
+                else:
+                    # Someone may be using the TV: only the screensaver, TV and soundbar untouched.
+                    self.dormant = True
+                    self.log("power: idle, but Lantern didn't turn the TV on; leaving it alone")
+                    if self.state != "screensaver":
+                        self._set_state("screensaver", "idle")
 
             # The TV was switched off with its own remote: go to sleep too.
             if self.state != "asleep" and self._cec_on() and now - self.last_tv_poll > 15 \
@@ -270,8 +283,15 @@ class Power:
                 self.last_tv_poll = now
                 threading.Thread(target=self._poll_tv, daemon=True).start()
 
-        if self.state == "asleep" and self.maybe_update:
+        if (self.state == "asleep" or self.dormant) and self.maybe_update:
             self.maybe_update()
+
+    def _tv_shows_lantern(self):
+        """The TV itself (not a soundbar) reports Lantern as the active input."""
+        if not self._cec_on():
+            return False
+        src, la = self.cec.active_source()
+        return la == 0 and src == self.cec.phys
 
     def _poll_tv(self):
         before = self.cec.tv_power
