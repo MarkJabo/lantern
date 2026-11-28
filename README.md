@@ -34,6 +34,10 @@ Later, a new controller in pairing mode is paired automatically when no controll
 
 **Radio.** The Pi's Bluetooth shares one radio with its Wi-Fi, and USB 3 ports (the blue ones) and 2.4 GHz wireless receivers disturb the same band. The Controllers page warns about these. With a network cable connected, turn Wi-Fi off on the **Network** page. Plug receivers into a black USB 2 port, or use Bluetooth keyboards and mice instead: they share the radio without fighting it. Scanning for new devices also slows connected controllers for its 30 seconds, so Lantern never scans during a game or while a controller is starting up.
 
+**Signal strength.** The Controllers page shows each connected controller's signal as bars and dBm, updated every second or two, so you can try spots for the Pi and watch the numbers. Three bars or more (about −70 dBm and up) is solid; below about −78 dBm controllers start to lag and drop, and the page says so. Behind the TV, in a metal case or next to USB 3 cables is where the signal usually suffers. Bluetooth LE controllers (Xbox) report real dBm. Classic Bluetooth controllers (PlayStation) report strength relative to the radio's ideal range, so their dBm is an estimate, marked ≈.
+
+**USB Bluetooth adapter.** A USB adapter with an external antenna usually reaches farther than the Pi's built-in Bluetooth, which shares its antenna with Wi-Fi. Adapters with a Realtek RTL8761B chip (for example the TP-Link UB500 and UB500 Plus) work with Raspberry Pi OS's kernel out of the box; their firmware is in the `firmware-realtek` package, which Raspberry Pi OS already has. Plug the adapter into a black USB 2 port and open the Controllers page: Lantern offers to use it, turns the built-in Bluetooth off (`dtoverlay=disable-bt` in `/boot/firmware/config.txt`, between Lantern's own marker lines) and restarts. Lantern's Bluetooth settings apply to any adapter. Controllers remember the radio they were paired with, so pair each one again afterwards; the Controllers page lists them and ticks them off. **Use built-in Bluetooth** on the same page undoes it.
+
 ## Controls
 
 Buttons on screen are shown as glyphs that match what's in your hand: PlayStation buttons for a DualSense or DualShock, Xbox buttons for everything else, and keys when only a keyboard is connected. The top bar shows one small icon per connected controller with its battery level; a controller that hasn't sent any input yet is dimmed.
@@ -49,6 +53,12 @@ Buttons on screen are shown as glyphs that match what's in your hand: PlayStatio
 | View | Create | | Pair the controller that wants to connect |
 | Xbox button | PS button | | Switch the TV to Lantern |
 | Hold Menu + View + LB + RB | Hold Options + Create + L1 + R1 | | Leave a game |
+
+## Frame rate and your TV
+
+A stream only looks as smooth as the TV's refresh rate: a 120 fps stream on an HDMI output running at 60 Hz shows every other frame, and Moonlight counts the rest as dropped. For each game Moonlight switches the TV to a mode that fits the stream (for example 2560x1440 at 120 Hz for a 1440p, 120 fps stream) and back to the home screen's mode afterwards. Lantern reads the modes your TV offers and, when none fits a game's frame rate at its resolution, plays the game at the highest frame rate the TV can show and says so on the launch screen. **Settings → Your TV during games** shows what will happen with your settings. The Pi 5's HDMI goes up to 4K at 60 Hz, so 120 fps needs 1440p or 1080p, and many TVs only offer 120 Hz modes once their game mode or enhanced HDMI signal setting is on for that input.
+
+New installs start with 1440p at 120 fps, 150 Mbps, HEVC with HDR, V-Sync and frame pacing off, and 5.1 sound. Lantern lowers the frame rate per game if your TV can't show it.
 
 ## Per-game settings
 
@@ -123,7 +133,8 @@ Everything personal stays on the Pi: PCs, settings and per-game settings in `~/.
 - Black screen or no HEVC: set Video codec to H.264 in Settings, then check `~/.local/state/lantern/moonlight.log`
 - No sound: check that the TV is the audio output in classic Moonlight's settings (Settings → More)
 - Controller works on the home screen but not in games, on a Vibepollo PC: if the host has its *DualSense USB audio and haptics* component installed, its DualSense emulation goes through that component's USB device, which can fail to appear (its log says *Composite DualSense did not enumerate*). Its waveform haptics need a Moonlight client that supports them, which stock Moonlight doesn't. Either disable *USBip 3.X Emulated Host Controller* in the PC's Device Manager and set the gamepad type to *Vibepollo Virtual Gamepad (automatic)* (`gamepad = vhf`: a DualSense for PlayStation controllers, an Xbox Series pad for the rest), or use DS4 for everything (`gamepad = vhf_ds4`).
-- Controllers drop out: with a network cable plugged in, turn Wi-Fi off. The Pi's Wi-Fi and Bluetooth share one radio.
+- Controllers drop out: with a network cable plugged in, turn Wi-Fi off. The Pi's Wi-Fi and Bluetooth share one radio. Watch the signal bars on the Controllers page while you move the Pi, or use a USB Bluetooth adapter.
+- Half the frames "dropped due to network jitter" at 120 fps: the TV was at 60 Hz. Check **Settings → Your TV during games**, and turn on the TV's game mode or enhanced HDMI signal setting for the Pi's input.
 - The TV doesn't turn on or off: check **Settings → TV connection**, and turn on CEC in the TV's settings
 - Chromium troubleshooting flags (for example `--remote-debugging-port=9222`) can go in `~/.config/lantern/chromium-flags`, one per line. Environment for the kiosk compositor (wlroots variables, or `CAGE_ARGS`) can go in `~/.config/lantern/cage.env`, in shell syntax.
 

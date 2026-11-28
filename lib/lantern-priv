@@ -157,6 +157,32 @@ case "${1:-}" in
       *) echo "usage: lantern-priv wifi on|off" >&2; exit 2 ;;
     esac
     ;;
+  bt-onboard)
+    # Use a USB Bluetooth adapter instead of the built-in radio (which shares
+    # its antenna with Wi-Fi): turning the built-in one off at boot is the
+    # reliable way, because with two adapters BlueZ may pick either. Lantern's
+    # lines are fenced so they can be removed exactly. Takes effect at the
+    # next restart.
+    CFG=/boot/firmware/config.txt
+    [ -f "$CFG" ] || CFG=/boot/config.txt
+    BEGIN="# >>> lantern: built-in Bluetooth off (a USB adapter is used instead)"
+    END="# <<< lantern"
+    strip() { sed -i "/^$BEGIN\$/,/^$END\$/d" "$CFG"; }
+    case "${2:-}" in
+      off)
+        cp -a "$CFG" "$CFG.lantern-bak"
+        strip
+        printf '%s\n[all]\ndtoverlay=disable-bt\n%s\n' "$BEGIN" "$END" >>"$CFG"
+        echo "built-in Bluetooth off after restart"
+        ;;
+      on)
+        cp -a "$CFG" "$CFG.lantern-bak"
+        strip
+        echo "built-in Bluetooth on after restart"
+        ;;
+      *) echo "usage: lantern-priv bt-onboard on|off" >&2; exit 2 ;;
+    esac
+    ;;
   update)
     if [ "${2:-}" = "--now" ]; then
       do_update
@@ -178,7 +204,7 @@ case "${1:-}" in
     echo "Update started. Progress: $LOG"
     ;;
   *)
-    echo "usage: lantern-priv desktop|launcher|shell|reboot|poweroff|update|hid-reprobe|wifi" >&2
+    echo "usage: lantern-priv desktop|launcher|shell|reboot|poweroff|update|hid-reprobe|wifi|bt-onboard" >&2
     exit 2
     ;;
 esac

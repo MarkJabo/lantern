@@ -134,7 +134,12 @@ PY
       mode "$kind"
       show_splash
       # Clean environment for KMS: no Wayland/X left over from the kiosk.
-      env -u WAYLAND_DISPLAY -u DISPLAY "${argv[@]}" >>"$STATE/moonlight.log" 2>&1
+      # MATCH_DISPLAY_MODE_TO_VIDEO: Moonlight switches the TV to a mode that
+      # fits the stream (2560x1440 at 120 Hz for a 1440p120 stream) instead
+      # of showing it on the launcher's 4K60 mode, where half the frames
+      # would be dropped. It's Moonlight's default on KMS today; this keeps it
+      # that way. Lantern caps the frame rate when the TV has no such mode.
+      env -u WAYLAND_DISPLAY -u DISPLAY MATCH_DISPLAY_MODE_TO_VIDEO=1 "${argv[@]}" >>"$STATE/moonlight.log" 2>&1
       log "moonlight exited ($?)"
       show_splash
       ;;

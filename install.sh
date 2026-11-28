@@ -183,13 +183,14 @@ CODENAME="$(. /etc/os-release && echo "${VERSION_CODENAME:-bookworm}")"
 # ------------------------------------------------------------------ packages
 # python3-dbus + python3-gi: the Bluetooth pairing agent. python3-evdev: the
 # controller input bridge. v4l-utils: cec-ctl, to turn the TV on and off.
+# kms++-utils: kmsprint, to read the refresh rates the TV offers.
 # Keep this list in sync with what lantern-api imports and runs.
 CHROMIUM=chromium
 if ! dpkg -s chromium >/dev/null 2>&1 && dpkg -s chromium-browser >/dev/null 2>&1; then
   CHROMIUM=chromium-browser
 fi
 PKGS=(curl ca-certificates cage "$CHROMIUM" python3 python3-dbus python3-gi python3-evdev
-      bluez avahi-utils qrencode rfkill dkms git v4l-utils)
+      bluez avahi-utils qrencode rfkill dkms git v4l-utils kms++-utils)
 
 install_packages() {
   as_root apt-get update -qq -o DPkg::Lock::Timeout=900

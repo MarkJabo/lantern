@@ -42,6 +42,8 @@ from lantern_events import hub  # noqa: E402
 import lantern_art  # noqa: E402
 import lantern_bt  # noqa: E402
 import lantern_cec  # noqa: E402
+import lantern_display  # noqa: E402
+import lantern_hci  # noqa: E402
 import lantern_input  # noqa: E402
 import lantern_power  # noqa: E402
 import lantern_library  # noqa: E402
@@ -89,27 +91,27 @@ def log(msg):
 SETTINGS_SCHEMA = [
     # group, key, label, type, options/range, default, flag builder
     {"group": "Video", "key": "resolution", "label": "Resolution", "type": "choice",
-     "options": ["1280x720", "1920x1080", "2560x1440", "3840x2160"], "default": "1920x1080",
+     "options": ["1280x720", "1920x1080", "2560x1440", "3840x2160"], "default": "2560x1440",
      "flag": "--resolution", "hint": "Match your TV for the sharpest picture. 4K needs a fast PC and a network cable."},
     {"group": "Video", "key": "fps", "label": "Frame rate", "type": "choice",
-     "options": ["30", "60", "90", "120"], "default": "60", "flag": "--fps",
-     "hint": "60 is right for most TVs. Only pick 120 if your TV supports it at this resolution."},
+     "options": ["30", "60", "90", "120"], "default": "120", "flag": "--fps",
+     "hint": "Higher is smoother and quicker to respond. Lantern checks what your TV can show at this resolution and lowers the frame rate for a game if the TV can't keep up."},
     {"group": "Video", "key": "bitrate", "label": "Bitrate (Mbps)", "type": "range",
-     "min": 5, "max": 150, "step": 5, "default": 30, "flag": "--bitrate", "scale": 1000,
+     "min": 5, "max": 150, "step": 5, "default": 150, "flag": "--bitrate", "scale": 1000,
      "hint": "Higher is sharper. With a network cable, try 30–50 at 1080p and 60–80 at 4K. Use less over Tailscale."},
     {"group": "Video", "key": "codec", "label": "Video codec", "type": "choice",
      "options": ["auto", "HEVC", "H.264", "AV1"], "default": "HEVC", "flag": "--video-codec",
      "hint": "The Pi 5 decodes HEVC in hardware. Leave it on HEVC unless something goes wrong."},
     {"group": "Video", "key": "decoder", "label": "Video decoder", "type": "choice",
      "options": ["auto", "hardware", "software"], "default": "auto", "flag": "--video-decoder"},
-    {"group": "Video", "key": "vsync", "label": "V-Sync", "type": "bool", "default": True,
+    {"group": "Video", "key": "vsync", "label": "V-Sync", "type": "bool", "default": False,
      "flag": "--vsync", "noflag": "--no-vsync", "hint": "Stops tearing. Turning it off can save a few milliseconds of lag."},
     {"group": "Video", "key": "frame_pacing", "label": "Frame pacing", "type": "bool", "default": False,
      "flag": "--frame-pacing", "noflag": "--no-frame-pacing", "hint": "Smoother motion at the cost of a little latency."},
-    {"group": "Video", "key": "hdr", "label": "HDR", "type": "bool", "default": False,
+    {"group": "Video", "key": "hdr", "label": "HDR", "type": "bool", "default": True,
      "flag": "--hdr", "noflag": "--no-hdr"},
     {"group": "Audio", "key": "audio", "label": "Audio channels", "type": "choice",
-     "options": ["stereo", "5.1-surround", "7.1-surround"], "default": "stereo", "flag": "--audio-config"},
+     "options": ["stereo", "5.1-surround", "7.1-surround"], "default": "5.1-surround", "flag": "--audio-config"},
     {"group": "Audio", "key": "audio_on_host", "label": "Also play sound on the PC", "type": "bool",
      "default": False, "flag": "--audio-on-host", "noflag": "--no-audio-on-host"},
     {"group": "Input", "key": "multi_controller", "label": "Multiple controllers", "type": "bool",
@@ -121,7 +123,7 @@ SETTINGS_SCHEMA = [
     {"group": "Input", "key": "background_gamepad", "label": "Controller works in the background", "type": "bool",
      "default": False, "flag": "--background-gamepad", "noflag": "--no-background-gamepad"},
     {"group": "PC", "key": "game_optimization", "label": "Let the PC adjust game settings", "type": "bool",
-     "default": True, "flag": "--game-optimization", "noflag": "--no-game-optimization"},
+     "default": False, "flag": "--game-optimization", "noflag": "--no-game-optimization"},
     {"group": "PC", "key": "quit_after", "label": "Close the game on the PC when you leave", "type": "bool",
      "default": False, "flag": "--quit-after", "noflag": "--no-quit-after"},
     {"group": "On screen", "key": "overlay", "label": "Performance overlay", "type": "bool",
@@ -1381,6 +1383,68 @@ def radio_status():
             "warnings": lantern_radio.warnings()}
 
 
+# ---------------------------------------------------------------- signal + adapters
+BOOT_CONFIG = Path("/boot/firmware/config.txt")
+BT_SWITCH_MARK = "# >>> lantern: built-in Bluetooth off"
+
+
+def bt_adapter_index():
+    m = re.search(r"hci(\d+)$", str(getattr(BT, "adapter", "") or ""))
+    return int(m.group(1)) if m else 0
+
+
+def bt_signal():
+    """{MAC: {dbm, approx, bars, weak}} for connected Bluetooth devices."""
+    if MOCK:
+        return {d["mac"]: lantern_hci.strength(random.randint(-86, -52), 0x80)
+                for d in BT.devices() if d["connected"]}
+    return {mac: lantern_hci.strength(raw, ltype)
+            for mac, (raw, ltype) in lantern_hci.rssi_all(bt_adapter_index()).items()}
+
+
+def builtin_bt_off():
+    try:
+        return BT_SWITCH_MARK in BOOT_CONFIG.read_text()
+    except OSError:
+        return False
+
+
+def adapter_status():
+    """Bluetooth adapters, which one is in use, and any switch waiting for a restart."""
+    if MOCK:
+        ads = [{"name": "hci0", "bus": "uart", "usb": None},
+               {"name": "hci1", "bus": "usb", "usb": {"product": "USB Bluetooth adapter", "vendor": "2357",
+                                                     "product_id": "0604", "manufacturer": "", "path": "1-1"}}]
+        builtin_off = False
+    else:
+        ads, builtin_off = lantern_hci.adapters(), builtin_bt_off()
+    usb = next((a for a in ads if a["bus"] == "usb"), None)
+    builtin = any(a["bus"] == "uart" for a in ads)
+    in_use = next((a for a in ads if a["name"] == f"hci{bt_adapter_index()}"), None)
+    sw = load_state().get("bt_switch")
+    pending = bool(sw) and ((sw.get("to") == "usb" and builtin) or (sw.get("to") == "builtin" and not builtin))
+    return {"adapters": ads, "usb": usb, "builtin_present": builtin, "builtin_off": builtin_off,
+            "in_use": in_use, "switch": sw, "restart_needed": pending}
+
+
+def switch_adapter(use):
+    st = adapter_status()
+    if use == "usb" and not st["usb"]:
+        return False, "Plug the USB Bluetooth adapter in first."
+    names = sorted({d["name"] for d in BT.devices() if d["paired"] and d["controller"]})
+    if not MOCK:
+        try:
+            r = subprocess.run(["sudo", "-n", PRIV, "bt-onboard", "off" if use == "usb" else "on"],
+                               capture_output=True, text=True, timeout=20)
+        except Exception as e:
+            return False, f"Couldn't change the Bluetooth setting: {e}"
+        if r.returncode != 0:
+            return False, (r.stderr or r.stdout).strip() or "Couldn't change the Bluetooth setting"
+    save_state(bt_switch={"to": use, "controllers": names, "at": time.time()})
+    log(f"bluetooth: switching to the {'USB adapter' if use == 'usb' else 'built-in Bluetooth'} at the next restart")
+    return True, "ok"
+
+
 def set_wifi(on):
     if MOCK:
         return True, "ok"
@@ -1409,6 +1473,31 @@ def host_key(address):
 
 
 CEC = lantern_cec.CEC(log=log, mock=MOCK)
+DISPLAY = lantern_display.Display(mock=MOCK)
+
+
+def stream_settings(address, app):
+    """Main settings with the game's own on top, and the frame rate capped to
+    what the TV can show at that resolution. Returns (settings, display check)."""
+    settings = load_settings()
+    if address and app:
+        settings.update(get_profiles(address).get(app, {}))  # per-game overrides win
+    try:
+        chk = DISPLAY.check(settings["resolution"], settings["fps"])
+    except Exception as e:
+        log(f"display: {e!r}")
+        chk = {"ok": True, "capped_from": None, "message": None}
+    if chk.get("capped_from"):
+        settings["fps"] = str(chk["fps"])
+    return settings, chk
+
+
+def display_status():
+    settings = load_settings()
+    try:
+        return {"summary": DISPLAY.summary(), "check": DISPLAY.check(settings["resolution"], settings["fps"])}
+    except Exception as e:
+        return {"summary": None, "check": None, "error": str(e)}
 POWER = lantern_power.Power(hub, CEC, STATE_DIR, load_settings, log=log)
 INPUT.log = log
 INPUT.gate = POWER.gate
@@ -1529,6 +1618,7 @@ class Handler(BaseHTTPRequestHandler):
                                        "settings": load_settings(), "schema": SETTINGS_SCHEMA,
                                        "input": INPUT.status(), "power": POWER.status(),
                                        "cec": CEC.status(), "update": update_summary(),
+                                       "display": display_status(),
                                        "first_run": first_run(), "onboarding": st.get("onboarding"),
                                        "sgdb_key_set": bool(load_secret("steamgriddb")),
                                        "selected_host": st.get("selected_host")})
@@ -1578,9 +1668,20 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/bt":
                 return self.send_json({"devices": BT.devices(), "scanning": BT.scanning(),
                                        "error": getattr(BT, "error", None), "pair": BT.pair_status(),
-                                       "radio": radio_status()})
+                                       "radio": radio_status(), "adapter": adapter_status(),
+                                       "signal": bt_signal()})
             if path == "/api/bt/pair":
                 return self.send_json(BT.pair_status())
+            if path == "/api/bt/signal":
+                return self.send_json({"signal": bt_signal()})
+            if path == "/api/bt/adapter":
+                return self.send_json(adapter_status())
+            if path == "/api/display":
+                address, app = qs.get("address", [""])[0], qs.get("app", [""])[0]
+                if app:
+                    _, chk = stream_settings(address, app)
+                    return self.send_json({"check": chk})
+                return self.send_json(display_status())
             if path == "/api/tailscale":
                 st = tailscale_status()
                 if st.get("login_url"):
@@ -1604,8 +1705,10 @@ class Handler(BaseHTTPRequestHandler):
                 hosts = {h["address"]: h for h in load_hosts()}
                 if b.get("address") not in hosts:
                     return self.send_json({"error": "Unknown host"}, 400)
-                settings = load_settings()
-                settings.update(get_profiles(b["address"]).get(b["app"], {}))  # per-game overrides win
+                settings, chk = stream_settings(b["address"], b["app"])
+                if chk.get("capped_from"):
+                    log(f"launch {b['app']}: {chk['capped_from']} fps capped to {chk['fps']} "
+                        f"(TV mode {chk.get('mode')})")
                 running = running_app(b["address"])
                 if running and running["name"] != b["app"]:
                     if not b.get("quit_running"):
@@ -1756,6 +1859,17 @@ class Handler(BaseHTTPRequestHandler):
                                            "disturb it. Try again in a few seconds."}, 409)
                 BT.start_scan(30)
                 return self.send_json({"ok": True})
+            if path == "/api/bt/adapter":
+                use = b.get("use")
+                if use == "done":  # the re-pairing walkthrough was dismissed
+                    save_state(bt_switch=None)
+                    return self.send_json(adapter_status())
+                if use not in ("usb", "builtin"):
+                    return self.send_json({"error": "Unknown adapter"}, 400)
+                ok, msg = switch_adapter(use)
+                if not ok:
+                    return self.send_json({"error": msg}, 400)
+                return self.send_json(adapter_status())
             if path == "/api/wifi":
                 ok, msg = set_wifi(bool(b.get("on")))
                 if not ok:

@@ -215,6 +215,16 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 .warnbox p + p { margin-top: .4rem; }
 .panel { background: var(--ink-2); border: 1px solid var(--line); border-radius: calc(var(--radius) * 1.4); padding: 2rem; }
 .radio-warn { margin-top: 1rem; border-color: rgba(245,183,92,.35); }
+/* Signal strength: four bars and the dBm reading */
+.sig { display: inline-flex; align-items: flex-end; gap: .14rem; height: 1.1rem; margin-right: .5rem; vertical-align: -.1rem; }
+.sig i { display: block; width: .26rem; border-radius: .06rem; background: var(--line); }
+.sig i:nth-child(1) { height: 25%; } .sig i:nth-child(2) { height: 50%; } .sig i:nth-child(3) { height: 75%; } .sig i:nth-child(4) { height: 100%; }
+.sig.b1 i:nth-child(-n+1), .sig.b2 i:nth-child(-n+2), .sig.b3 i:nth-child(-n+3), .sig.b4 i { background: var(--ok); }
+.sig.weak i:nth-child(-n+2) { background: var(--bad); }
+.dbm { font-variant-numeric: tabular-nums; color: var(--dim); font-size: .95rem; white-space: nowrap; }
+.dbm.weak { color: var(--bad); }
+.repair-list { margin-top: .8rem; display: flex; flex-direction: column; gap: .35rem; }
+.repair-list span { color: var(--dim); } .repair-list span.ok { color: var(--ok); }
 .steps { counter-reset: s; display: flex; flex-direction: column; gap: 1.1rem; margin-top: 1rem; }
 .steps li { list-style: none; display: flex; gap: 1rem; color: var(--dim); font-size: 1.05rem; line-height: 1.5; }
 .steps li::before { counter-increment: s; content: counter(s); flex: 0 0 1.8rem; height: 1.8rem; border-radius: 50%; border: 1px solid var(--faint); display: grid; place-items: center; font-size: .85rem; color: var(--text); }
@@ -592,7 +602,7 @@ async function refreshState() {
   try {
     const d = await api("/api/state");
     Object.assign(S, { system: d.system, settings: d.settings, schema: d.schema, cec: d.cec || {}, update: d.update || {},
-      sgdbKeySet: !!d.sgdb_key_set });
+      sgdbKeySet: !!d.sgdb_key_set, display: d.display || null });
     applyMotion();
     if (d.input) S.input = d.input;
     if (d.power) applyPower(d.power);
@@ -1126,6 +1136,12 @@ async function launch(host, app, quitRunning = false) {
   $("#launch-title").textContent = app;
   $("#launch-sub").innerHTML = `${running === app ? "Resuming" : "Starting"} on ${esc(host.name)}. To come back, hold ${kbd("start")} + ${kbd("select")} + ${kbd("lb")} + ${kbd("rb")}.`;
   $("#launching").classList.add("open");
+  // The TV can't show this game's frame rate at its resolution: Lantern plays
+  // it at a rate the TV can show. Say so before the stream starts.
+  try {
+    const r = await api(`/api/display?address=${encodeURIComponent(host.address)}&app=${encodeURIComponent(app)}`);
+    if (r.check?.capped_from) { $("#launch-sub").innerHTML = `<span style="color:var(--amber-hot)">${esc(r.check.message)}</span><br>${$("#launch-sub").innerHTML}`; await sleep(3000); }
+  } catch { /* no check: launch as before */ }
   try { await api("/api/launch", { address: host.address, app, quit_running: quitRunning }); }
   catch (e) {
     $("#launching").classList.remove("open");
@@ -1254,6 +1270,7 @@ function openProfileFor(tile) {
   $("#prof-done").onclick = closeModal; // closing saves
   $("#prof-reset").onclick = () => { profileCtx.values = {}; paintProfile(); saveProfile(); };
   paintProfile();
+  paintProfileDisplay(profileCtx);
 }
 function paintProfile() {
   if (!profileCtx) return;
@@ -1265,7 +1282,15 @@ function paintProfile() {
     el.innerHTML = `<span class="arr">‹</span>${esc(set ? fmtProfileValue(r.key, v) : `Default (${fmtProfileValue(r.key, v)})`)}<span class="arr">›</span>`;
   }
   const w = decodeWarnings(Object.assign({}, S.settings, profileCtx.values));
+  if (profileCtx.tvWarn) w.unshift(profileCtx.tvWarn);
   setHTML($("#prof-warn"), w.length ? `<div class="warnbox">${w.map(x => `<p>${esc(x)}</p>`).join("")}</div>` : "");
+}
+async function paintProfileDisplay(ctx) {
+  try {
+    const r = await api(`/api/display?address=${encodeURIComponent(ctx.host.address)}&app=${encodeURIComponent(ctx.app)}`);
+    ctx.tvWarn = r.check && !r.check.ok ? r.check.message : null;
+  } catch { ctx.tvWarn = null; }
+  if (profileCtx === ctx) paintProfile();
 }
 let profSaveTimer;
 function adjustProfile(key, delta) {
@@ -1415,24 +1440,29 @@ function paintBT() {
       <span class="grow"><div class="t">${S.scanning ? "Scanning…" : "Scan"}</div><div class="s">${S.scanning ? "Put your controller in pairing mode now" : "Find controllers in pairing mode"}</div></span>`);
   const visible = S.bt.filter(d => d.paired || d.controller || S.scanning);
   syncList($("#bt-list"), visible, d => d.mac, d => `<span class="ico">${d.controller ? ICON.pad : ICON.bt}</span>
-      <span class="grow"><div class="t">${esc(d.name)}</div><div class="s">${esc(btSub(d))}</div></span>${btTag(d)}`, d => btAction(d));
-  const warn = (S.radio?.warnings || []).map(w => `<div class="panel radio-warn"><p class="note">${esc(w.text)}</p>${w.action === "wifi_off"
+      <span class="grow"><div class="t">${esc(d.name)}</div><div class="s">${esc(btSub(d))}</div></span>${signalHTML(d)}${btTag(d)}`, d => btAction(d));
+  const weakOnes = S.bt.filter(d => d.connected && S.signal?.[d.mac]?.weak).map(d => shortName(d.name));
+  const weakNote = weakOnes.length ? `<div class="panel radio-warn"><p class="note"><b>Weak signal from ${esc(weakOnes.join(" and "))}.</b> Move the Pi out from behind the TV and out of any metal case, and keep USB 3 cables and drives away from it. Aim for three bars or more.</p></div>` : "";
+  const warn = weakNote + adapterHTML() + (S.radio?.warnings || []).map(w => `<div class="panel radio-warn"><p class="note">${esc(w.text)}</p>${w.action === "wifi_off"
     ? `<div style="margin-top:1rem"><button class="btn f" id="bt-wifi-off">Turn Wi-Fi off</button></div>` : ""}</div>`).join("");
   const html = (S.btError ? `<p class="note bad" style="margin-top:1rem">${esc(S.btError)}</p>` : "") + warn;
   const note = $("#bt-note");
   if (note._h !== html) {
     const had = document.activeElement?.id === "bt-wifi-off";
+    const hadId = document.activeElement?.id;
     note.innerHTML = html; note._h = html;
     const off = $("#bt-wifi-off");
     if (off) off.onclick = () => setWifi(false);
+    wireAdapterButtons();
     if (had) focusEl(off || $("#bt-scan"));
+    else if (hadId?.startsWith("ad-")) focusEl(document.getElementById(hadId) || $("#bt-note .f") || $("#bt-scan"));
   }
   renderStatus();
 }
 let btPoll;
 async function refreshBT() {
   if (asleep()) return;
-  try { const d = await api("/api/bt"); S.bt = d.devices; S.scanning = d.scanning; S.radio = d.radio; S.btError = d.error && !/fallback/i.test(d.error) ? d.error : null; }
+  try { const d = await api("/api/bt"); S.bt = d.devices; S.scanning = d.scanning; S.radio = d.radio; S.adapter = d.adapter; S.signal = d.signal || {}; S.btError = d.error && !/fallback/i.test(d.error) ? d.error : null; }
   catch (e) { /* keep the last list */ }
   if (offerData && !offerStillValid()) hideOffer();
   if (S.page === "controllers") paintBT(); else renderStatus();
@@ -1449,6 +1479,68 @@ async function renderBT() {
   // Live events keep the list fresh; this slow poll is only a safety net.
   clearInterval(btPoll);
   btPoll = setInterval(() => { if (S.page !== "controllers") return clearInterval(btPoll); if (!sseUp || S.scanning) refreshBT(); }, 4000);
+  // Live signal strength, for finding the best spot for the Pi.
+  clearInterval(sigPoll);
+  sigPoll = setInterval(async () => {
+    if (S.page !== "controllers" || asleep()) return clearInterval(sigPoll);
+    if (!S.bt.some(d => d.connected)) return;
+    try { S.signal = (await api("/api/bt/signal")).signal || {}; } catch { return; }
+    if (S.page === "controllers") paintBT();
+  }, 1500);
+}
+let sigPoll;
+function signalHTML(d) {
+  const g = d.connected && S.signal?.[d.mac];
+  if (!g) return "";
+  const dbm = `${g.approx ? "≈ " : ""}${String(g.dbm).replace("-", "−")} dBm`;
+  return `<span class="sig b${g.bars}${g.weak ? " weak" : ""}" role="img" aria-label="Signal ${g.bars} of 4"><i></i><i></i><i></i><i></i></span><span class="dbm${g.weak ? " weak" : ""}">${dbm}</span>`;
+}
+// ---------- USB Bluetooth adapter: offer it, restart into it, then re-pair controllers on it
+function adapterHTML() {
+  const a = S.adapter; if (!a) return "";
+  const usbName = esc(a.usb?.product || "USB Bluetooth adapter");
+  const sw = a.switch;
+  if (a.restart_needed) return `<div class="panel radio-warn"><p class="note"><b>Restart to finish switching</b> to ${sw?.to === "usb" ? `the ${usbName}` : "the built-in Bluetooth"}.</p>
+    <div style="margin-top:1rem"><button class="btn primary f" id="ad-restart">${ICON.restart} Restart now</button><button class="btn f" id="ad-undo">Cancel the switch</button></div></div>`;
+  if (sw) {
+    const paired = new Set(S.bt.filter(d => d.paired && d.controller).map(d => d.name));
+    const list = (sw.controllers || []).map(n => `<span class="${paired.has(n) ? "ok" : ""}">${paired.has(n) ? "✓" : "○"} ${esc(n)}</span>`).join("");
+    return `<div class="panel radio-warn"><p class="note"><b>Now using ${sw.to === "usb" ? `the ${usbName}` : "the built-in Bluetooth"}.</b> Controllers remember the radio they were paired with, so pair each one again: put it in pairing mode (see the right) and Lantern connects it.</p>
+      ${list ? `<div class="repair-list">${list}</div>` : ""}
+      <div style="margin-top:1rem"><button class="btn f" id="ad-done">Done</button></div></div>`;
+  }
+  if (a.usb && a.in_use?.bus !== "usb" && !a.builtin_off) return `<div class="panel radio-warn"><p class="note"><b>${usbName} found.</b> It has its own antenna, so controllers usually reach farther than with the built-in Bluetooth (which shares its antenna with Wi-Fi). Use a black USB 2 port for it.</p>
+    <div style="margin-top:1rem"><button class="btn f" id="ad-use-usb">Use the USB adapter</button></div></div>`;
+  if (a.builtin_off && !a.usb) return `<div class="panel radio-warn"><p class="note"><b>The USB Bluetooth adapter isn't plugged in,</b> and the built-in Bluetooth is turned off. Plug the adapter back in, or turn the built-in Bluetooth back on.</p>
+    <div style="margin-top:1rem"><button class="btn f" id="ad-use-builtin">Use built-in Bluetooth</button></div></div>`;
+  if (a.in_use?.bus === "usb") return `<p class="note" style="margin-top:1rem">Using the ${usbName}. <button class="btn f" id="ad-use-builtin" style="margin-left:.6rem">Use built-in Bluetooth instead</button></p>`;
+  return "";
+}
+function wireAdapterButtons() {
+  const on = (id, fn) => { const b = document.getElementById(id); if (b) b.onclick = fn; };
+  on("ad-restart", () => session("reboot", "Restarting"));
+  on("ad-undo", () => switchAdapter(S.adapter.switch?.to === "usb" ? "builtin" : "usb", false));
+  on("ad-done", async () => { try { S.adapter = await api("/api/bt/adapter", { use: "done" }); } catch {} paintBT(); focusEl($("#bt-scan")); });
+  on("ad-use-usb", () => confirmAdapterSwitch("usb"));
+  on("ad-use-builtin", () => confirmAdapterSwitch("builtin"));
+}
+function confirmAdapterSwitch(use) {
+  const usbName = esc(S.adapter?.usb?.product || "USB Bluetooth adapter");
+  const names = S.bt.filter(d => d.paired && d.controller).map(d => shortName(d.name));
+  openModal(`<h1>${use === "usb" ? `Use the ${usbName}?` : "Use built-in Bluetooth?"}</h1>
+    <p class="lede">${use === "usb" ? "Lantern turns the built-in Bluetooth off and restarts the Pi. Your Bluetooth settings carry over." : "Lantern turns the built-in Bluetooth back on and restarts the Pi."}
+    ${names.length ? `Afterwards, pair ${esc(names.join(", "))} again: controllers remember the radio they were paired with. Lantern lists them for you.` : ""}</p>
+    <div class="actions"><button class="btn f" id="ad-go">Switch and restart</button><button class="btn primary f" id="ad-x">Not now</button></div>`);
+  $("#ad-x").onclick = closeModal;
+  $("#ad-go").onclick = () => { closeModal(); switchAdapter(use, true); };
+}
+async function switchAdapter(use, restart) {
+  try { S.adapter = await api("/api/bt/adapter", { use }); }
+  catch (e) { toast(e.message, true); return; }
+  if (restart && S.adapter.restart_needed) return session("reboot", "Restarting");
+  // Cancelling a switch before the restart: nothing changes, so no re-pairing either.
+  if (!restart && !S.adapter.restart_needed) { try { S.adapter = await api("/api/bt/adapter", { use: "done" }); } catch {} }
+  paintBT();
 }
 async function setWifi(on) {
   try {
@@ -1829,6 +1921,7 @@ function renderSettings() {
   for (const s of S.schema) {
     if (s.group !== group) { group = s.group; html += `<h2 class="group-label">${esc(group)}</h2><div class="list">`; }
     html += `<button class="row f" data-key="${s.key}" ${s.type !== "bool" ? `data-adjust="${s.key}"` : ""}><span class="grow"><div class="t">${esc(s.label)}</div></span><span class="v">${fmtSetting(s, S.settings[s.key])}</span></button>`;
+    if (s.key === "fps") html += `<button class="row f" id="set-display"><span class="ico">${ICON.tv}</span><span class="grow"><div class="t">Your TV during games</div><div class="s" id="display-status">${esc(displayLine())}</div></span>${displayTag()}</button>`;
     if (s.key === "cec") html += `<button class="row f" id="set-cec"><span class="ico">${ICON.tv}</span><span class="grow"><div class="t">TV connection</div><div class="s" id="cec-status">${esc(cecSummary())}</div></span></button>`;
     const nxt = S.schema[S.schema.indexOf(s) + 1];
     if (!nxt || nxt.group !== group) html += `</div>`;
@@ -1861,6 +1954,8 @@ function renderSettings() {
     } catch (e) { toast(e.message, true); }
     showPage("settings");
   });
+  $("#set-display").onfocus = () => big("Your TV during games", displayExplain());
+  $("#set-display").onclick = async () => { await refreshDisplay(); $("#set-display").onfocus(); };
   $("#set-cec").onfocus = () => big("TV connection", `${esc(cecSummary())}.<br><br>HDMI-CEC lets Lantern turn your TV on and off and switch it to Lantern. If it doesn't work, check that CEC is turned on in your TV's settings (it often has a brand name, like Anynet+, Bravia Sync or SimpLink). Press ${kbd("a")} to check again.`);
   $("#set-cec").onclick = async () => {
     $("#cec-status").textContent = "Checking…";
@@ -1875,6 +1970,8 @@ function explain(key) {
   let extra = "";
   if (s.type === "range") extra = `<div class="meter"><i style="width:${((v - s.min) / (s.max - s.min)) * 100}%"></i></div>`;
   const warns = ["resolution", "fps", "codec", "hdr"].includes(key) ? decodeWarnings(S.settings) : [];
+  const chk = S.display?.check;
+  if ((key === "resolution" || key === "fps") && chk && !chk.ok && chk.message) warns.unshift(chk.message);
   $("#settings-explain").innerHTML = `<h2>${esc(s.group)}</h2><div class="big">${esc(s.label)}</div>${extra}
     <p class="note" style="margin-top:1rem">${esc(s.hint || "")}</p>
     ${warns.length ? `<div class="warnbox">${warns.map(x => `<p>${esc(x)}</p>`).join("")}</div>` : ""}
@@ -1894,7 +1991,38 @@ function adjustSetting(key, delta) {
   explain(key);
   if (key === "cec" && $("#cec-status")) $("#cec-status").textContent = cecSummary();
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => api("/api/settings", S.settings).catch(e => toast(e.message, true)), 400);
+  saveTimer = setTimeout(() => api("/api/settings", S.settings).then(() => {
+    if (key === "resolution" || key === "fps") refreshDisplay().then(() => { if (document.activeElement?.dataset.key === key) explain(key); });
+  }).catch(e => toast(e.message, true)), 400);
+}
+// ---------- The TV's refresh rate vs. the stream's frame rate
+async function refreshDisplay() {
+  try { S.display = await api("/api/display"); } catch { return; }
+  const st = $("#display-status"); if (!st) return;
+  st.textContent = displayLine();
+  const row = $("#set-display"), tag = row.querySelector(".tag");
+  if (tag) tag.remove();
+  row.insertAdjacentHTML("beforeend", displayTag());
+}
+function displayLine() {
+  const c = S.display?.check;
+  if (!c || !c.known) return "Lantern couldn't read which modes your TV offers";
+  const [w, h, hz] = c.mode || [];
+  if (c.ok) return `Switches to ${RES_SHORT[`${w}x${h}`] || `${w}x${h}`} at ${hz} Hz for ${c.fps} fps games`;
+  return c.capped_from ? `Games play at ${c.fps} fps: the TV can't show ${c.capped_from} Hz at ${RES_SHORT[S.settings.resolution] || S.settings.resolution}` : c.message;
+}
+function displayTag() {
+  const c = S.display?.check;
+  if (!c || !c.known) return "";
+  return c.ok ? `<span class="tag ok">Matched</span>` : `<span class="tag amber">Capped</span>`;
+}
+function displayExplain() {
+  const d = S.display, c = d?.check;
+  if (!c || !c.known) return "Lantern reads the modes your TV offers over HDMI. It couldn't this time; streams start as set.";
+  const modes = (d.summary?.modes || []).filter(([w, , hz]) => w >= 1280 && hz >= 50).slice(0, 5)
+    .map(([w, h, hz]) => `${RES_SHORT[`${w}x${h}`] || `${w}x${h}`} at ${hz} Hz`).join(", ");
+  const why = "When a stream's frame rate is higher than the TV's refresh rate, half the frames are thrown away and every frame waits for the screen. So for each game Lantern switches the TV to a mode that matches the stream, and if the TV has none, plays the game at a frame rate it can show.";
+  return `${esc(c.ok ? displayLine() + "." : c.message)}<br><br>${why}${modes ? `<br><br>Your TV offers ${esc(modes)}.` : ""}<br><br>Some TVs only offer 120 Hz once their game mode or enhanced HDMI signal setting is on for this input.`;
 }
 
 // ============================================================ modals
@@ -1921,6 +2049,7 @@ function saveProfileNow(ctx) {
     S.profiles[ctx.host.address] = S.profiles[ctx.host.address] || {};
     if (Object.keys(r.profile).length) S.profiles[ctx.host.address][ctx.app] = r.profile; else delete S.profiles[ctx.host.address][ctx.app];
     refreshTileBadges();
+    if (profileCtx === ctx) paintProfileDisplay(ctx);
   }).catch(e => toast(e.message, true));
 }
 function refreshTileBadges() {

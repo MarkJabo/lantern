@@ -1,0 +1,174 @@
+"""
+Signal strength (RSSI) of connected Bluetooth devices, straight from the
+controller chip.
+
+BlueZ only reports RSSI while it's scanning, never for a device that's
+already connected. The HCI command Read RSSI does, and the kernel lets any
+user send it on a raw HCI socket (it's on the read-only allowlist), so no
+root is needed. The value is the link's strength as the Pi's radio hears it,
+in dBm (-40 is excellent, -90 is about to drop).
+
+Bluetooth LE links (Xbox controllers, most mice) report real dBm. Classic
+links (PlayStation controllers, most keyboards) report how far the signal is
+from the chip's "golden receive range" instead: 0 means inside it, -8 means
+8 dB below its lower edge. The spec puts that edge around -56 dBm, so dBm is
+estimated from it and marked as approximate.
+
+Also lists the Bluetooth adapters (built-in or USB) for adapter support.
+"""
+
+import array
+import os
+import select
+import socket
+import struct
+import time
+
+try:
+    import fcntl
+except ImportError:  # not Linux (mock mode on a dev PC)
+    fcntl = None
+
+HCIGETCONNLIST = 0x800448D4   # _IOR('H', 212, int)
+HCIGETDEVINFO = 0x800448D3    # _IOR('H', 211, int)
+OP_READ_RSSI = (0x05 << 10) | 0x0005
+EVT_CMD_COMPLETE = 0x0E
+EVT_CMD_STATUS = 0x0F
+MAX_CONN = 10
+CONN_INFO = struct.Struct("<H6sBBHI")  # handle, bdaddr, type, out, state, link_mode
+
+
+def _mac(raw):
+    return ":".join(f"{b:02X}" for b in reversed(raw))
+
+
+def _open(dev_id):
+    s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI)
+    s.bind((dev_id,))
+    return s
+
+
+def connections(dev_id=0):
+    """[(mac, handle, link_type)] for the adapter's open connections.
+    link_type: 1 = classic (ACL), 0x80 = Bluetooth LE."""
+    if fcntl is None or not hasattr(socket, "AF_BLUETOOTH"):
+        raise OSError("no Bluetooth sockets here")
+    s = _open(dev_id)
+    try:
+        buf = array.array("B", struct.pack("<HH", dev_id, MAX_CONN) + b"\0" * (CONN_INFO.size * MAX_CONN))
+        fcntl.ioctl(s.fileno(), HCIGETCONNLIST, buf, True)
+        raw = buf.tobytes()
+        n = struct.unpack_from("<H", raw, 2)[0]
+        out = []
+        for i in range(min(n, MAX_CONN)):
+            handle, bd, ltype, _out, _state, _mode = CONN_INFO.unpack_from(raw, 4 + i * CONN_INFO.size)
+            out.append((_mac(bd), handle, ltype))
+        return out
+    finally:
+        s.close()
+
+
+def _read_rssi(s, handle, timeout=0.5):
+    s.send(struct.pack("<BHBH", 0x01, OP_READ_RSSI, 2, handle))
+    end = time.monotonic() + timeout
+    while True:
+        left = end - time.monotonic()
+        if left <= 0 or not select.select([s], [], [], left)[0]:
+            return None
+        pkt = s.recv(260)
+        if len(pkt) < 3 or pkt[0] != 0x04:
+            continue
+        evt = pkt[1]
+        if evt == EVT_CMD_STATUS and len(pkt) >= 7 and struct.unpack_from("<H", pkt, 5)[0] == OP_READ_RSSI:
+            return None  # refused (status event instead of a result)
+        if evt != EVT_CMD_COMPLETE or len(pkt) < 10:
+            continue
+        opcode = struct.unpack_from("<H", pkt, 4)[0]
+        if opcode != OP_READ_RSSI:
+            continue
+        status, h, rssi = struct.unpack_from("<BHb", pkt, 6)
+        if h != handle:
+            continue
+        return rssi if status == 0 and rssi != 127 else None
+
+
+LE_LINK = 0x80
+GOLDEN_LOW, GOLDEN_HIGH = -56, -36  # typical edges of the classic golden range
+
+
+def rssi_all(dev_id=0):
+    """{MAC: (raw value, link type)} for every connected device on the adapter.
+    Empty on any error."""
+    try:
+        conns = connections(dev_id)
+    except OSError:
+        return {}
+    if not conns:
+        return {}
+    out = {}
+    try:
+        s = _open(dev_id)
+    except OSError:
+        return {}
+    try:
+        # Only let command results through to this socket.
+        flt = struct.pack("<IQHxx", 1 << 0x04, (1 << EVT_CMD_COMPLETE) | (1 << EVT_CMD_STATUS), 0)
+        s.setsockopt(socket.SOL_HCI, socket.HCI_FILTER, flt)
+        for mac, handle, ltype in conns:
+            try:
+                v = _read_rssi(s, handle)
+            except OSError:
+                v = None
+            if v is not None:
+                out[mac] = (v, ltype)
+    finally:
+        s.close()
+    return out
+
+
+def strength(raw, link_type):
+    """{"dbm", "approx", "bars" 0-4, "weak"} for one link's reading."""
+    if raw is None:
+        return None
+    if link_type == LE_LINK:
+        dbm, approx = raw, False
+    else:
+        dbm = GOLDEN_HIGH + raw if raw > 0 else GOLDEN_LOW + raw
+        approx = True
+    return {"dbm": dbm, "approx": approx, "bars": bars(dbm), "weak": dbm < -78}
+
+
+def bars(dbm):
+    """0-4 bars for a link's RSSI. Controllers start lagging below about -80."""
+    if dbm is None:
+        return 0
+    for limit, n in ((-60, 4), (-70, 3), (-80, 2), (-88, 1)):
+        if dbm >= limit:
+            return n
+    return 0
+
+
+def adapters(sys_root="/sys"):
+    """[{"name": "hci0", "bus": "usb"|"uart"|..., "usb": {...}|None}] for every
+    Bluetooth adapter, built-in (the Pi 5's is on a UART) or USB."""
+    from pathlib import Path
+    out = []
+    for a in sorted(Path(sys_root, "class/bluetooth").glob("hci[0-9]*")):
+        if ":" in a.name:
+            continue  # a connection, not an adapter
+        try:
+            dev = (a / "device").resolve()
+        except OSError:
+            continue
+        info = {"name": a.name, "bus": "uart" if "serial" in str(dev) else "other", "usb": None}
+        # The USB device is the interface's parent (…/1-1/1-1:1.0 -> …/1-1).
+        for node in (dev, dev.parent):
+            if (node / "idVendor").exists():
+                rd = lambda f: (node / f).read_text().strip() if (node / f).exists() else ""
+                info["bus"] = "usb"
+                info["usb"] = {"vendor": rd("idVendor"), "product_id": rd("idProduct"),
+                               "product": rd("product") or "USB Bluetooth adapter",
+                               "manufacturer": rd("manufacturer"), "path": node.name}
+                break
+        out.append(info)
+    return out
