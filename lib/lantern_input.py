@@ -146,6 +146,7 @@ class InputBridge:
         self.error = None if self.available else ("python3-evdev not installed" if evdev is None else "mock")
         self.devices = {}    # path -> Device
         self.ignored = {}    # path -> ident, for devices we don't care about
+        self.warm_until = 0  # devices found before this (monotonic) count as working already
         self.state = set()   # combined pad buttons currently held
         self.last_family = None
         self.remembered_family = None   # last controller that was connected, kept after it leaves
@@ -167,6 +168,7 @@ class InputBridge:
 
     # ------------------------------------------------------------ public
     def start(self):
+        self.warm_until = time.monotonic() + 5
         self.thread.start()
 
     def status(self):
@@ -189,6 +191,8 @@ class InputBridge:
     def set_paused(self, paused):
         if paused != self.paused:
             self.paused = paused
+            if not paused:
+                self.warm_until = time.monotonic() + 5  # controllers coming back from the game
             self.log("input: " + ("releasing controllers for the stream" if paused else "taking controllers back"))
 
     def has_pad(self, mac):
@@ -261,6 +265,11 @@ class InputBridge:
                     self.ignored[path] = ident
                     continue
                 d = Device(dev, ident, kind)
+                # Already connected when Lantern started, or coming back after a
+                # game: it was working, and an idle controller sends nothing, so
+                # don't make it prove itself again. Only fresh connections must.
+                if time.monotonic() < self.warm_until:
+                    d.live = True
             except OSError:
                 dev.close()
                 continue
