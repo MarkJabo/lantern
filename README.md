@@ -36,14 +36,14 @@ Later, a new controller in pairing mode is paired automatically when no controll
 
 ## Controls
 
-Button names on screen follow your controller: PlayStation names for a DualSense or DualShock, Xbox names for everything else.
+Buttons on screen are shown as glyphs that match what's in your hand: PlayStation buttons for a DualSense or DualShock, Xbox buttons for everything else, and keys when only a keyboard is connected. The top bar shows one small icon per connected controller with its battery level; a controller that hasn't sent any input yet is dimmed.
 
 | Xbox | PlayStation | Keyboard | Action |
 |---|---|---|---|
 | D-pad / left stick | D-pad / left stick | Arrows | Move |
 | A | Cross | Enter | Select |
 | B | Circle | Esc | Back |
-| Hold A, or Y | Hold Cross, or Triangle | Y | Game settings (on a game) |
+| Y | Triangle | Y | Game menu (on a game): favorite, game settings, resume / quit |
 | LB / RB | L1 / R1 | [ / ] | Switch tabs |
 | Menu | Options | | Power menu |
 | View | Create | | Pair the controller that wants to connect |
@@ -52,13 +52,16 @@ Button names on screen follow your controller: PlayStation names for a DualSense
 
 ## Per-game settings
 
-On a game, hold A (or press Y / Triangle) to set resolution, frame rate, bitrate and HDR for that game only. Anything left on *Default* follows your main settings. Games with their own settings get a small badge. Lantern warns you when a choice is more than the Pi 5 can decode in hardware (for example 4K above 60 fps, or AV1). These settings are stored on the Pi in `~/.config/lantern/profiles.json`.
+On a game, press Y / Triangle and choose **Game settings** to set resolution, frame rate, bitrate and HDR for that game only. Anything left on *Default* follows your main settings. Games with their own settings get a small badge. Lantern warns you when a choice is more than the Pi 5 can decode in hardware (for example 4K above 60 fps, or AV1). These settings are stored on the Pi in `~/.config/lantern/profiles.json`.
 
 ## Games on the home screen
 
 - **Running games.** If a game is still running on the PC (you left the stream, or started it elsewhere), its tile says *Running* and the top of the screen says so, with **Resume** and **Quit game**. Quitting asks first. Starting a different game while one runs asks whether to quit the running one.
 - **Game art.** Each game shows the cover your PC has for it. If the PC only has a placeholder, Lantern looks for the game's vertical cover on Steam and then, if you add a free key, on SteamGridDB (**Settings → More → SteamGridDB key**; get one at steamgriddb.com under Preferences → API). The key is stored only on the Pi, in `~/.config/lantern/secrets.json`. Covers are cached in `~/.cache/lantern/art`. Games without a cover get generated art. Turn lookups off with **Download game art**, or look everything up again with **Settings → More → Refresh game art**.
+- **Sorting and favorites.** The Sort chip above the games switches between Recently played, Most played, A–Z and Z–A (also in Settings). Mark favorites from the game menu (Y / Triangle); they always come first, with a star. Play counts and last-played times are kept on the Pi only, in `~/.config/lantern/library.json`.
+- **Mouse.** A Bluetooth or USB mouse works too: hovering a game or row selects it, clicking opens it, the wheel or a click-and-drag scrolls the games (a drag never starts a game), and right-click or the mouse's back button goes back.
 - **Interface size** (Settings): standard, large (default) or larger text and buttons.
+- **Clock** (Settings): 12-hour (default) or 24-hour.
 - **Reduce motion** (Settings, off by default) stops the slow glow behind the home screen and the drifting colours on the focused tile. Both pause on their own while Lantern sleeps or a game is streaming.
 
 When you come back from a game, focus lands on the game you just left.
@@ -123,6 +126,10 @@ Everything personal stays on the Pi: PCs, settings and per-game settings in `~/.
 - Controllers drop out: with a network cable plugged in, turn Wi-Fi off. The Pi's Wi-Fi and Bluetooth share one radio.
 - The TV doesn't turn on or off: check **Settings → TV connection**, and turn on CEC in the TV's settings
 - Chromium troubleshooting flags (for example `--remote-debugging-port=9222`) can go in `~/.config/lantern/chromium-flags`, one per line. Environment for the kiosk compositor (wlroots variables, or `CAGE_ARGS`) can go in `~/.config/lantern/cage.env`, in shell syntax.
+
+## Credits
+
+Button and controller glyphs: [Input Prompts](https://kenney.nl/assets/input-prompts) by Kenney (CC0), in `ui/glyphs` with its license.
 
 ## Development
 

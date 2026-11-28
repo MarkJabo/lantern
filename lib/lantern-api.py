@@ -44,6 +44,7 @@ import lantern_bt  # noqa: E402
 import lantern_cec  # noqa: E402
 import lantern_input  # noqa: E402
 import lantern_power  # noqa: E402
+import lantern_library  # noqa: E402
 import lantern_radio  # noqa: E402
 
 PORT = int(os.environ.get("LANTERN_PORT", "8737"))
@@ -141,6 +142,9 @@ SETTINGS_SCHEMA = [
     {"group": "Home screen", "key": "ui_scale", "label": "Interface size", "type": "choice",
      "options": ["standard", "large", "larger"], "default": "large",
      "hint": "How big text and buttons are on the TV."},
+    {"group": "Home screen", "key": "sort", "label": "Sort games", "type": "choice",
+     "options": ["recent", "most", "az", "za"], "default": "recent",
+     "hint": "How the shelf is ordered. Favorites always come first. Also on the Sort chip above the games."},
     {"group": "Home screen", "key": "clock", "label": "Clock", "type": "choice",
      "options": ["12-hour", "24-hour"], "default": "12-hour",
      "hint": "12-hour shows 12:27; 24-hour shows 00:27."},
@@ -1394,6 +1398,7 @@ def set_wifi(on):
 
 
 ART = lantern_art.Art(ART_DIR, hub, load_settings, load_secret, host_boxart, log=log, mock=MOCK)
+LIBRARY = lantern_library.Library(CONF_DIR / "library.json")  # play history + favorites, Pi only
 
 
 def host_key(address):
@@ -1562,8 +1567,10 @@ class Handler(BaseHTTPRequestHandler):
                 ids = APP_IDS.get(address, {})
                 ART.want(hk, address, [(ids.get(a), a) for a in apps])
                 art = {a: ART.lookup(hk, a) for a in apps} if load_settings().get("art", True) else {}
+                lib = LIBRARY.for_host(hk)
                 return self.send_json({"apps": apps, "art": {k: v for k, v in art.items() if v},
-                                       "host_key": hk, "running": running_app(address)})
+                                       "host_key": hk, "running": running_app(address),
+                                       "library": {a: lib[a] for a in apps if a in lib}})
             if path == "/api/pair":
                 return self.send_json({k: PAIR[k] for k in ("pin", "address", "name", "status", "message")})
             if path == "/api/discover":
@@ -1611,6 +1618,10 @@ class Handler(BaseHTTPRequestHandler):
                     prelaunch(b["address"], b["app"], settings)
                 argv = [MOONLIGHT, "stream", *stream_flags(settings), b["address"], b["app"]]
                 hand_off("stream", argv)
+                try:
+                    LIBRARY.record_play(host_key(b["address"]), str(b["app"]))
+                except Exception as e:
+                    log(f"library: {e!r}")
                 return self.send_json({"ok": True})
             if path == "/api/session":
                 action = b.get("action")
@@ -1666,6 +1677,11 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/quit":
                 ok, msg = quit_app(str(b.get("address", "")))
                 return self.send_json({"ok": ok, "message": msg}, 200 if ok else 502)
+            if path == "/api/favorite":
+                address, app = str(b.get("address", "")), str(b.get("app", ""))
+                if not address or not app:
+                    return self.send_json({"error": "Missing game"}, 400)
+                return self.send_json({"entry": LIBRARY.set_favorite(host_key(address), app, bool(b.get("fav")))})
             if path == "/api/secret":
                 name = str(b.get("name", ""))
                 if name != "steamgriddb":

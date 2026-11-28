@@ -79,6 +79,20 @@ nav { display: flex; gap: .4rem; }
 .pill svg { width: 1.2rem; height: 1.2rem; }
 .pill .bat { color: var(--faint); font-variant-numeric: tabular-nums; }
 .pill.dim { opacity: .6; }
+.glyph-btn { display: inline-block; width: 1.7em; height: 1.7em; vertical-align: -.5em; background: currentColor;
+  -webkit-mask: var(--g) center / contain no-repeat; mask: var(--g) center / contain no-repeat; }
+.pads { display: flex; align-items: center; gap: 1.1rem; }
+.pad { display: inline-flex; align-items: center; gap: .35rem; }
+.pad.waiting { opacity: .45; animation: padwait 1.6s ease-in-out infinite; }
+body.reduce-motion .pad.waiting { animation: none; }
+@keyframes padwait { 50% { opacity: .2; } }
+.pad-ico { display: inline-block; width: 2rem; height: 2rem; background: currentColor;
+  -webkit-mask: var(--g) center / contain no-repeat; mask: var(--g) center / contain no-repeat; }
+.padbat { display: inline-flex; flex-direction: column-reverse; gap: .12rem; }
+.padbat i { display: block; width: .32rem; height: .22rem; border-radius: .06rem; background: var(--line); }
+.padbat.lvl1 i:nth-child(-n+1), .padbat.lvl2 i:nth-child(-n+2), .padbat.lvl3 i:nth-child(-n+3), .padbat.lvl4 i { background: var(--text); }
+.padbat.low i:first-child { background: var(--bad); }
+.padbat.charging i:nth-child(-n+4) { box-shadow: 0 0 .2rem var(--amber); }
 .pill .bat.low { color: var(--bad); }
 .chipbar { display: flex; gap: .6rem; }
 .chipbar .c { font-size: .9rem; font-weight: 600; padding: .3rem .8rem; border-radius: 99rem; background: var(--ink-3); color: var(--dim); display: flex; gap: .4rem; align-items: center; }
@@ -122,7 +136,9 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 .chip.sel { color: var(--text); border-color: rgba(245,183,92,.5); }
 .chip:focus { background: var(--text); color: var(--ink); border-color: transparent; }
 .shelf { display: flex; gap: 1.6rem; overflow: visible; padding: 2.2rem 0 2.5rem; transition: transform .25s var(--ease); will-change: transform; }
-.shelf-wrap { overflow: hidden; margin: 0 -4rem; padding: 0 4rem; }
+.shelf-wrap { overflow: hidden; margin: 0 -4rem; padding: 0 4rem; touch-action: pan-y; }
+.shelf.dragging { cursor: grabbing; }
+.shelf.dragging .tile { pointer-events: none; }
 /* Each tile keeps its own layer, so focusing one only moves it on the GPU
    instead of repainting two tiles on every press (that alone cost ~6 fps at 4K). */
 .tile { flex: 0 0 auto; width: 15rem; aspect-ratio: 3 / 4; border-radius: var(--radius); position: relative; overflow: hidden;
@@ -140,6 +156,9 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 .tile .name { z-index: 1; }
 .tile .badges { position: absolute; right: .8rem; top: .8rem; display: flex; flex-direction: column; align-items: flex-end; gap: .4rem; z-index: 1; }
 .tile .badge.run { color: var(--ok); }
+.tile .badge.fav { color: var(--amber-hot); letter-spacing: 0; }
+.runbar .sortchip { margin-left: auto; display: inline-flex; align-items: center; gap: .5rem; }
+.runbar .sortchip svg { width: 1.1rem; height: 1.1rem; }
 .tile .badge.run::before { content: ""; display: inline-block; width: .45rem; height: .45rem; border-radius: 50%; background: var(--ok); margin-right: .4rem; vertical-align: .05rem; }
 .runbar { display: flex; align-items: center; gap: .9rem; margin: -.4rem 0 .2rem; color: var(--text); font-size: 1.05rem; }
 .runbar .dot { margin-right: .2rem; }
@@ -449,6 +468,7 @@ const ICON = {
   term: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m5 8 4 4-4 4M12 16h7"/></svg>',
   restart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 12a8 8 0 1 0 2.4-5.7L4 8.5"/><path d="M4 3.5v5h5"/></svg>',
   off: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></svg>',
+  play: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12-7.5z"/></svg>',
   down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
   zz: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h6l-6 8h6M14 4h6l-6 8h6"/></svg>',
   clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg>',
@@ -464,7 +484,35 @@ const LABELS = {
   ps: { a: "Cross", b: "Circle", y: "Triangle", start: "Options", select: "Create", lb: "L1", rb: "R1", home: "PS" },
 };
 const BTN = k => (LABELS[S.input.family] || LABELS.xbox)[k];
-const kbd = k => `<span class="kbd">${esc(BTN(k))}</span>`;
+// Button glyphs (Kenney "Input Prompts", CC0, ui/glyphs) matching what's in
+// hand: the connected controller's family, or keyboard keys when only a
+// keyboard is connected. Text stays as the accessible name and the fallback.
+const GLYPHS = {
+  xbox: { a: "xbox_button_a", b: "xbox_button_b", y: "xbox_button_y", start: "xbox_button_menu", select: "xbox_button_view", lb: "xbox_lb", rb: "xbox_rb", home: "xbox_guide" },
+  // Options and Create are tiny pill shapes that don't read at TV distance: they keep their names.
+  ps: { a: "playstation_button_cross", b: "playstation_button_circle", y: "playstation_button_triangle", lb: "playstation_trigger_l1", rb: "playstation_trigger_r1" },
+  kb: { a: "keyboard_enter", b: "keyboard_escape", y: "keyboard_y", lb: "keyboard_bracket_open", rb: "keyboard_bracket_close" },
+};
+const KB_LABELS = { a: "Enter", b: "Esc", y: "Y", lb: "[", rb: "]", start: "F1" };
+function glyphFamily() {
+  const pads = S.input.available && sseUp ? S.input.pads : [];
+  if (!pads.length && (S.input.keyboards || []).length) return "kb";
+  return S.input.family === "ps" ? "ps" : "xbox";
+}
+function kbd(k, family) {
+  const fam = family || glyphFamily();
+  const name = fam === "kb" ? (KB_LABELS[k] || BTN(k)) : BTN(k);
+  const g = GLYPHS[fam][k];
+  if (!g) return `<span class="kbd">${esc(name)}</span>`;
+  return `<span class="glyph-btn" role="img" aria-label="${esc(name)}" title="${esc(name)}" style="--g:url('glyphs/${g}.svg')"></span>`;
+}
+// Top bar: one small icon per controller, shaped like it.
+function padIcon(p) {
+  const n = (p.name || "").toLowerCase();
+  const g = /dualsense/.test(n) ? "controller_playstation5" : /dualshock|wireless controller$/.test(n) && p.family === "ps" ? "controller_playstation4"
+    : /xbox/.test(n) || p.family === "xbox" && /controller/.test(n) ? "controller_xboxseries" : "controller_generic";
+  return `<span class="pad-ico" style="--g:url('glyphs/${g}.svg')"></span>`;
+}
 
 // Deterministic warm-ish art for each game, so the grid has character
 // without needing box art.
@@ -515,7 +563,7 @@ const S = {
   apps: {}, appsErr: {}, bt: [], scanning: false, ts: null, discovered: null,
   focusedApp: null, input: { available: false, pads: [], family: "xbox", keyboards: [] },
   power: { state: "awake", mode: "launcher" }, cec: {}, update: {}, profiles: {}, wokeAt: 0,
-  art: {}, hostKeys: {}, sgdbKeySet: false,
+  art: {}, hostKeys: {}, sgdbKeySet: false, library: {},
 };
 const asleep = () => S.power.state === "asleep";
 
@@ -588,22 +636,42 @@ function keepInView(el) {
     // Only start sliding once focus nears the right edge; never leave a half
     // tile on the left; and never slide further than the end of the shelf
     // (plus room for the focused tile to grow).
-    const end = kids[kids.length - 1].offsetLeft - kids[0].offsetLeft + kids[kids.length - 1].offsetWidth;
-    const maxPx = Math.max(0, end - room + el.offsetWidth * .08);
+    const { maxPx } = shelfBounds(shelf);
     const px = Math.min(Math.max(0, idx - (visible - 2)) * step, maxPx);
-    shelf.style.transform = `translateX(${-px}px)`;
+    setShelfX(shelf, px);
   }
   const inner = el.closest(".scroll-inner");
   if (inner) {
     const box = inner.parentElement.clientHeight;
     const top = el.offsetTop - inner.offsetTop;
     const want = Math.max(0, Math.min(top - box * .35, inner.scrollHeight - box));
-    inner.style.transform = `translateY(${-want}px)`;
+    setInnerY(inner, want);
   }
   const col = el.closest(".col");
   if (col && col.scrollHeight > col.clientHeight) {
     col.scrollTop = el.offsetTop - col.offsetTop - col.clientHeight * .3;
   }
+}
+
+// ---------- Scroll positions (shared by controller focus, wheel and drag)
+function shelfBounds(shelf) {
+  const wrap = shelf.parentElement, kids = [...shelf.children];
+  if (!kids.length) return { maxPx: 0, step: 1 };
+  const pad = parseFloat(getComputedStyle(wrap).paddingLeft);
+  const room = wrap.clientWidth - 2 * pad;
+  const step = kids[0].offsetWidth + parseFloat(getComputedStyle(shelf).gap);
+  const last = kids[kids.length - 1];
+  const end = last.offsetLeft - kids[0].offsetLeft + last.offsetWidth;
+  return { maxPx: Math.max(0, end - room + last.offsetWidth * .08), step };
+}
+function setShelfX(shelf, px, transition) {
+  shelf._x = px;
+  shelf.style.transition = transition == null ? "" : transition;
+  shelf.style.transform = `translateX(${-px}px)`;
+}
+function setInnerY(inner, y) {
+  inner._y = y;
+  inner.style.transform = `translateY(${-y}px)`;
 }
 
 function move(dir) {
@@ -617,12 +685,12 @@ function move(dir) {
   // Predictable vertical jumps on the main screen: shelf -> host chips -> tabs -> back down.
   if (!topLayer()) {
     const lastTile = () => $$(".tile[data-app]").find(x => x.dataset.app === S.focusedApp) || $(".tile.f");
-    if (dir === "up" && cur.closest(".shelf")) { focusEl($("#run-resume") || $(".chip.sel") || $(".tab.active")); return; }
+    if (dir === "up" && cur.closest(".shelf")) { focusEl($("#run-resume") || $("#sort-chip") || $(".chip.sel") || $(".tab.active")); return; }
     if (dir === "up" && cur.classList.contains("runchip")) { focusEl($(".chip.sel:not(.runchip)") || $(".tab.active")); return; }
     if (dir === "up" && cur.classList.contains("chip")) { focusEl($(".tab.active")); return; }
     if (dir === "down" && cur.classList.contains("runchip")) { focusEl(lastTile() || $("#play-body .btn.f")); return; }
     if (dir === "down" && cur.classList.contains("chip")) {
-      focusEl($("#run-resume") || lastTile() || $("#play-body .btn.f")); return;
+      focusEl($("#run-resume") || $("#sort-chip") || lastTile() || $("#play-body .btn.f")); return;
     }
     if (dir === "down" && (cur.classList.contains("tab") || cur.classList.contains("power"))) {
       const page = $(".page.active");
@@ -691,10 +759,9 @@ function cycleTab(delta) {
 // Every source reports press/release; repeat timing lives here only, so a
 // press fires exactly once and held directions repeat at the same speed.
 // While Lantern sleeps or shows the screensaver, the first press only wakes it.
-const REPEAT_DELAY = 220, REPEAT_RATE = 70, LONG_PRESS = 550;
+const REPEAT_DELAY = 220, REPEAT_RATE = 70;
 const DIRS = ["up", "down", "left", "right"];
 const held = new Map(); // "source:button" -> timer | true
-let aHold = null;       // pending A press on a game tile (tap = play, hold = game settings)
 
 function fire(k) {
   if ($("#launching.open")) return;
@@ -706,7 +773,7 @@ function fire(k) {
   else if (k === "rb") cycleTab(1);
   else if (k === "start") { if (!topLayer()) openPower(); }
   else if (k === "select") { if ($("#offer.open")) acceptOffer(); }
-  else if (k === "y") { const t = document.activeElement; if (t?.dataset.app && !topLayer()) openProfileFor(t); }
+  else if (k === "y") { const t = document.activeElement; if (t?.dataset.app && !topLayer()) openGameMenu(t); }
 }
 function sleepingOrSaver() {
   return S.power.state !== "awake" || Date.now() - S.wokeAt < 350;
@@ -715,12 +782,6 @@ function press(src, b) {
   const id = src + ":" + b;
   if (held.has(id)) return;
   if (sleepingOrSaver()) { held.set(id, true); wakeFromUI(src); return; }  // swallowed
-  const el = document.activeElement;
-  if (b === "a" && el?.dataset.app && !topLayer()) {
-    held.set(id, true);
-    aHold = { el, fired: false, timer: setTimeout(() => { aHold.fired = true; openProfileFor(el); }, LONG_PRESS) };
-    return;
-  }
   fire(b);
   if (DIRS.includes(b)) {
     const rep = () => { fire(b); held.set(id, setTimeout(rep, REPEAT_RATE)); };
@@ -731,11 +792,6 @@ function release(src, b) {
   const id = src + ":" + b, t = held.get(id);
   if (t !== undefined && t !== true) clearTimeout(t);
   held.delete(id);
-  if (b === "a" && aHold) {
-    clearTimeout(aHold.timer);
-    const { el, fired } = aHold; aHold = null;
-    if (!fired && document.activeElement === el) el.click();
-  }
 }
 function releaseAll(src) {
   for (const id of [...held.keys()]) if (!src || id.startsWith(src + ":")) { const [s, b] = id.split(":"); release(s, b); }
@@ -876,14 +932,17 @@ function renderStatus() {
   if (!pads.length && gp.length) pads = gp.map(g => ({ name: g.id.replace(/\s*\(.*$/, ""), battery: null }));
   let html;
   if (!pads.length) html = `<span class="pill"><span class="dot"></span><span>No controller</span></span>`;
-  else if (pads.length > 2) html = `<span class="pill">${ICON.pad}<span>${pads.length} controllers</span></span>`;
-  else html = pads.map(p => {
+  else html = `<span class="pads">${pads.map(p => {
+    // Compact: the controller's shape and a 4-step battery bar. Names are on
+    // the Controllers page; a controller that hasn't sent input yet is dimmed.
     const b = p.battery;
-    const bat = b ? `<span class="bat ${b.level <= 15 && !b.charging ? "low" : ""}">${b.charging ? "⚡" : ""}${b.level}%</span>` : "";
-    if (p.live === false) return `<span class="pill dim">${ICON.pad}<span>${esc(shortName(p.name))} · press a button</span></span>`;
-    return `<span class="pill">${ICON.pad}<span>${esc(shortName(p.name))}</span>${bat}</span>`;
-  }).join("");
+    const lvl = b ? Math.max(1, Math.min(4, Math.ceil(b.level / 25))) : 0;
+    const bat = b ? `<span class="padbat lvl${lvl}${b.level <= 15 && !b.charging ? " low" : ""}${b.charging ? " charging" : ""}"><i></i><i></i><i></i><i></i></span>` : "";
+    const label = `${p.name}${b ? `, ${b.level}% battery${b.charging ? ", charging" : ""}` : ""}${p.live === false ? ", press a button" : ""}`;
+    return `<span class="pad${p.live === false ? " waiting" : ""}" role="img" aria-label="${esc(label)}">${padIcon(p)}${bat}</span>`;
+  }).join("")}</span>`;
   setHTML($("#st-pads"), html);
+  if (glyphFamily() !== renderStatus.fam) { renderStatus.fam = glyphFamily(); renderHints(); }
   // Update badge + sleep timer countdown
   let chips = "";
   if (S.update.available) chips += `<span class="c amber">${ICON.down.replace("<svg", '<svg width="14" height="14"')}Update available</span>`;
@@ -909,7 +968,7 @@ setTimeout(() => { $("#clock").textContent = clockText(); }, 0);
 function renderHints() {
   setHTML($("#hint-row"), `
     <span>${kbd("a")}<span class="lbl">Play</span></span>
-    <span>${kbd("y")}<span class="lbl">Game settings</span></span>
+    <span>${kbd("y")}<span class="lbl">Game menu</span></span>
     <span>${kbd("lb")} / ${kbd("rb")}<span class="lbl">Switch tabs</span></span>
     <span>Hold ${kbd("start")} + ${kbd("select")} + ${kbd("lb")} + ${kbd("rb")}<span class="lbl">Leave a game</span></span>`);
 }
@@ -956,11 +1015,14 @@ function renderPlay() {
     shelf = `<div class="empty" style="margin-top:0"><p class="lede">Couldn't load your games: ${esc(S.appsErr[host.address])}</p>
       <div class="btns"><button class="btn f" id="retry">${ICON.restart} Try again</button></div></div>`;
   } else {
-    const runbar = running ? `<div class="runbar"><span class="dot ok"></span><span>${esc(running)} is still running</span>
-      <button class="chip runchip f" id="run-resume">Resume</button><button class="chip runchip f" id="run-quit">Quit game</button></div>` : "";
-    shelf = `${runbar}<div class="shelf-wrap"><div class="shelf">${apps.map(a => tileHTML(a, art[a], prof[a], a === running)).join("")}</div></div>`;
+    const lib = S.library[host.address] || {};
+    const sorted = sortApps(apps, lib, S.settings.sort);
+    const run = running ? `<span class="dot ok"></span><span>${esc(running)} is still running</span>
+      <button class="chip runchip f" id="run-resume">Resume</button><button class="chip runchip f" id="run-quit">Quit game</button>` : "";
+    const runbar = `<div class="runbar">${run}<button class="chip runchip f sortchip" id="sort-chip">${ICON.sliders}<span>${esc(SORT_LABELS[S.settings.sort] || SORT_LABELS.recent)}</span></button></div>`;
+    shelf = `${runbar}<div class="shelf-wrap"><div class="shelf">${sorted.map(a => tileHTML(a, art[a], prof[a], a === running, lib[a]?.fav)).join("")}</div></div>`;
   }
-  const first = apps && apps[0];
+  const first = apps && sortApps(apps, S.library[host.address] || {}, S.settings.sort)[0];
   if (!(S.focusedApp && apps?.includes(S.focusedApp))) {
     // Coming back from a game: land on the game you just left.
     const last = (() => { try { return JSON.parse(store.get("lantern.last") || "null"); } catch { return null; } })();
@@ -976,26 +1038,42 @@ function renderPlay() {
   $$(".tile[data-app]", body).forEach(t => wireTile(t, host));
   const rr = $("#run-resume"); if (rr) rr.onclick = () => launch(host, running);
   const rq = $("#run-quit"); if (rq) rq.onclick = () => quitFlow(host, running);
+  const sc = $("#sort-chip"); if (sc) sc.onclick = () => cycleSort();
   const r = $("#retry"); if (r) r.onclick = async () => { delete S.apps[host.address]; delete S.appsErr[host.address]; await refreshState(); renderPlay(); if (host.online) loadApps(host); };
   const rp = $("#repair"); if (rp) rp.onclick = () => pairFlow(host.address, host.name);
   const wk = $("#wake-pc"); if (wk) wk.onclick = () => wakePC(host);
   if (usable && !apps) loadApps(host);
   if (usable && !S.profiles[host.address]) loadProfiles(host.address);
 }
-function tileHTML(a, artUrl, custom, isRunning) {
-  const badges = (isRunning ? '<span class="badge run">Running</span>' : "") + (custom ? '<span class="badge">Custom</span>' : "");
+// Shelf order: favorites first, then by the Sort setting. Play history and
+// favorites live on the Pi (library.json); games never played from Lantern
+// follow the played ones, A-Z.
+const SORT_LABELS = { recent: "Recently played", most: "Most played", az: "A–Z", za: "Z–A" };
+function sortApps(apps, lib, mode) {
+  const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
+  const e = a => lib[a] || {};
+  const cmp = {
+    recent: (a, b) => (e(b).last || 0) - (e(a).last || 0) || byName(a, b),
+    most: (a, b) => (e(b).plays || 0) - (e(a).plays || 0) || (e(b).last || 0) - (e(a).last || 0) || byName(a, b),
+    az: byName,
+    za: (a, b) => byName(b, a),
+  }[mode] || byName;
+  return [...apps].sort((a, b) => (e(b).fav ? 1 : 0) - (e(a).fav ? 1 : 0) || cmp(a, b));
+}
+function tileHTML(a, artUrl, custom, isRunning, fav) {
+  const badges = (fav ? '<span class="badge fav" aria-label="Favorite">★</span>' : "") + (isRunning ? '<span class="badge run">Running</span>' : "") + (custom ? '<span class="badge">Custom</span>' : "");
   return `<button class="tile f${artUrl ? " has-art" : ""}" data-app="${esc(a)}">${tileArt(a)}${artUrl ? `<img class="cover" src="${esc(artUrl)}" alt="" decoding="async">` : ""}<div class="glyph">${esc(glyph(a))}</div>${badges ? `<span class="badges">${badges}</span>` : ""}<div class="name">${esc(a)}</div></button>`;
 }
 function wireTile(t, host) {
-  t.onfocus = () => { S.focusedApp = t.dataset.app; $("#hero-title").textContent = t.dataset.app; $("#hero-meta").textContent = tileMeta(t.dataset.app, host); TileFX.attach(t); };
+  t.onfocus = () => { S.focusedApp = t.dataset.app; $("#hero-title").textContent = t.dataset.app; $("#hero-meta").innerHTML = tileMeta(t.dataset.app, host); TileFX.attach(t); };
   t.onblur = () => TileFX.detach(t);
   t.onclick = () => launch(host, t.dataset.app);
   const img = $(".cover", t); if (img) img.onerror = () => { img.remove(); t.classList.remove("has-art"); };
 }
 function tileMeta(app, host) {
   const running = host.running && host.running.name;
-  if (running && running === app) return `Still running · Press ${BTN("a")} to resume`;
-  return streamSummary(app, host);
+  if (running && running === app) return `Still running · Press ${kbd("a")} to resume`;
+  return esc(streamSummary(app, host));
 }
 function setTileArt(address, app, url) {
   (S.art[address] = S.art[address] || {})[app] = url;
@@ -1024,6 +1102,7 @@ async function loadApps(host) {
     S.apps[host.address] = d.apps; delete S.appsErr[host.address];
     S.art[host.address] = Object.assign({}, S.art[host.address] || {}, d.art || {});
     S.hostKeys[d.host_key] = host.address;
+    S.library[host.address] = d.library || {};
   }
   catch (e) { S.apps[host.address] = []; S.appsErr[host.address] = e.message; }
   appsLoading.delete(host.address);
@@ -1044,7 +1123,7 @@ async function launch(host, app, quitRunning = false) {
   store.set("lantern.last", JSON.stringify({ host: host.address, app }));
   S.focusedApp = app;
   $("#launch-title").textContent = app;
-  $("#launch-sub").innerHTML = `${running === app ? "Resuming" : "Starting"} on ${esc(host.name)}. To come back, hold ${esc(BTN("start"))} + ${esc(BTN("select"))} + ${esc(BTN("lb"))} + ${esc(BTN("rb"))}.`;
+  $("#launch-sub").innerHTML = `${running === app ? "Resuming" : "Starting"} on ${esc(host.name)}. To come back, hold ${kbd("start")} + ${kbd("select")} + ${kbd("lb")} + ${kbd("rb")}.`;
   $("#launching").classList.add("open");
   try { await api("/api/launch", { address: host.address, app, quit_running: quitRunning }); }
   catch (e) {
@@ -1085,7 +1164,51 @@ async function wakePC(host) {
   catch (e) { toast(e.message, true); }
 }
 
-// ---------- Per-game settings (long-press A or Y/Triangle on a tile)
+function cycleSort() {
+  const order = Object.keys(SORT_LABELS);
+  S.settings.sort = order[(order.indexOf(S.settings.sort) + 1) % order.length];
+  api("/api/settings", S.settings).catch(e => toast(e.message, true));
+  renderPlay();
+  setTimeout(() => focusEl($("#sort-chip")), 20);
+}
+async function toggleFavorite(host, app) {
+  const lib = S.library[host.address] = S.library[host.address] || {};
+  const fav = !lib[app]?.fav;
+  try {
+    const r = await api("/api/favorite", { address: host.address, app, fav });
+    lib[app] = r.entry || {};
+    toast(fav ? `${app} is a favorite` : `${app} is no longer a favorite`);
+  } catch (e) { toast(e.message, true); }
+  S.focusedApp = app;
+  renderPlay();
+  setTimeout(() => focusEl($$(".tile[data-app]").find(t => t.dataset.app === app) || defaultFocus()), 20);
+}
+// Y / Triangle on a game: favorite, its own settings, and resume / quit when it's running.
+function openGameMenu(tile) {
+  const host = S.hosts.find(h => h.address === S.activeHost) || S.hosts[0];
+  if (!host) return;
+  const app = tile.dataset.app;
+  const fav = !!(S.library[host.address] || {})[app]?.fav;
+  const running = host.online && host.running?.name === app;
+  openModal(`<h1>${esc(app)}</h1>
+    <div class="list" style="margin-top:1.4rem">
+      ${running ? `<button class="row f primary" data-g="resume"><span class="ico">${ICON.play}</span><span class="grow"><div class="t">Resume</div></span></button>
+      <button class="row f" data-g="quit"><span class="ico">${ICON.off}</span><span class="grow"><div class="t">Quit game</div><div class="s">Closes it on ${esc(host.name)}</div></span></button>` : ""}
+      <button class="row f ${running ? "" : "primary"}" data-g="fav"><span class="ico">${fav ? "★" : "☆"}</span><span class="grow"><div class="t">${fav ? "Remove from favorites" : "Add to favorites"}</div><div class="s">Favorites come first on the shelf</div></span></button>
+      <button class="row f" data-g="settings"><span class="ico">${ICON.sliders}</span><span class="grow"><div class="t">Game settings</div><div class="s">${esc(streamSummary(app, host))}</div></span></button>
+    </div>
+    <div class="actions"><button class="btn f" data-g="x">Close</button></div>`);
+  $$("#modal [data-g]").forEach(b => b.onclick = () => {
+    const g = b.dataset.g;
+    closeModal();
+    if (g === "resume") launch(host, app);
+    else if (g === "quit") quitFlow(host, app);
+    else if (g === "fav") toggleFavorite(host, app);
+    else if (g === "settings") openProfileFor(tile);
+  });
+}
+
+// ---------- Per-game settings (from the game menu: Y / Triangle on a tile)
 let profileCtx = null;
 const PROFILE_ROWS = [
   { key: "resolution", label: "Resolution" },
@@ -1410,7 +1533,7 @@ function showMoment(d) {
   m.className = "layer open" + (d.state === "ready" ? " ready" : d.state === "failed" ? " failed" : "");
   // Name the button the way this controller does (Cross on a DualSense).
   const fam = /dualsense|dualshock|^wireless controller$/i.test(d.name || "") ? "ps" : (S.input.family || "xbox");
-  const aName = LABELS[fam].a;
+  const aGlyph = kbd("a", fam);
   let title, sub;
   if (d.state === "found" || d.state === "connecting") {
     title = `${name} found`; sub = `<span class="spinner"></span>&nbsp; ${esc(d.step || "Connecting")}…`;
@@ -1422,7 +1545,7 @@ function showMoment(d) {
       else showMoment({ ...d, state: "failed", message: pairStuckMessage(j || d) });
     }, PAIR_STUCK_MS);
   }
-  else if (d.state === "ready") { title = "Ready"; sub = `${name} is connected. Press <b>${aName}</b> to continue.`; momentTimer = setTimeout(closeMoment, 20000); }
+  else if (d.state === "ready") { title = "Ready"; sub = `${name} is connected. Press ${aGlyph} to continue.`; momentTimer = setTimeout(closeMoment, 20000); }
   else { title = `Couldn't connect ${name}`; sub = `${esc(d.message || "Something went wrong.")}<br>Lantern is still listening.`; momentTimer = setTimeout(closeMoment, 9000); }
   m.innerHTML = `<div><div class="big-pad">${ICON.pad}</div><h1>${title}</h1><p class="lede">${sub}</p>
     ${d.state === "ready" || d.state === "failed" ? `<div class="actions" style="margin-top:2.4rem"><button class="btn primary f" id="moment-ok">${d.state === "ready" ? "Continue" : "OK"}</button></div>` : ""}</div>`;
@@ -1687,6 +1810,7 @@ function fmtSetting(s, v) {
   if (s.type === "bool") return `<span class="toggle ${v ? "on" : ""}"></span>`;
   if (s.key === "resolution") v = RES_SHORT[v] || v;
   else if (s.key === "codec" && v === "auto") v = "Automatic";
+  else if (s.key === "sort") v = SORT_LABELS[v] || v;
   else if (s.unit) v = v === "off" ? "Off" : `${v} ${s.unit}`;
   else if (typeof v === "string") v = v.charAt(0).toUpperCase() + v.slice(1);
   return `<span class="arr">‹</span>${esc(v)}<span class="arr">›</span>`;
@@ -1736,7 +1860,7 @@ function renderSettings() {
     } catch (e) { toast(e.message, true); }
     showPage("settings");
   });
-  $("#set-cec").onfocus = () => big("TV connection", `${esc(cecSummary())}.<br><br>HDMI-CEC lets Lantern turn your TV on and off and switch it to Lantern. If it doesn't work, check that CEC is turned on in your TV's settings (it often has a brand name, like Anynet+, Bravia Sync or SimpLink). Press ${esc(BTN("a"))} to check again.`);
+  $("#set-cec").onfocus = () => big("TV connection", `${esc(cecSummary())}.<br><br>HDMI-CEC lets Lantern turn your TV on and off and switch it to Lantern. If it doesn't work, check that CEC is turned on in your TV's settings (it often has a brand name, like Anynet+, Bravia Sync or SimpLink). Press ${kbd("a")} to check again.`);
   $("#set-cec").onclick = async () => {
     $("#cec-status").textContent = "Checking…";
     try { S.cec = await api("/api/cec?refresh=1"); } catch {}
@@ -1753,7 +1877,7 @@ function explain(key) {
   $("#settings-explain").innerHTML = `<h2>${esc(s.group)}</h2><div class="big">${esc(s.label)}</div>${extra}
     <p class="note" style="margin-top:1rem">${esc(s.hint || "")}</p>
     ${warns.length ? `<div class="warnbox">${warns.map(x => `<p>${esc(x)}</p>`).join("")}</div>` : ""}
-    <p class="note" style="margin-top:1.4rem;color:var(--faint)">${s.type === "bool" ? `Press ${esc(BTN("a"))} to turn it on or off.` : "Press left or right to change it."}</p>`;
+    <p class="note" style="margin-top:1.4rem;color:var(--faint)">${s.type === "bool" ? `Press ${kbd("a")} to turn it on or off.` : "Press left or right to change it."}</p>`;
 }
 let saveTimer;
 function adjustSetting(key, delta) {
@@ -1764,6 +1888,7 @@ function adjustSetting(key, delta) {
   else { const i = s.options.indexOf(String(v)); v = s.options[(i + delta + s.options.length) % s.options.length]; }
   S.settings[key] = v;
   if (key === "reduce_motion" || key === "ui_scale") applyMotion();
+  if (key === "clock") $("#clock").textContent = clockText();
   const row = $(`#settings-list [data-key="${key}"] .v`); if (row) row.innerHTML = fmtSetting(s, v);
   explain(key);
   if (key === "cec" && $("#cec-status")) $("#cec-status").textContent = cecSummary();
@@ -2045,8 +2170,96 @@ const MouseCursor = {
     document.documentElement.classList.remove("mouse");
   },
 };
-addEventListener("pointermove", e => { if (e.pointerType === "mouse") MouseCursor.show(); }, { passive: true });
-addEventListener("pointerdown", e => { if (e.pointerType === "mouse") MouseCursor.show(); }, { passive: true });
+// ---------- Mouse: hover focuses (like a controller), click activates, the
+// wheel and click-drag scroll, right-click / back button go back. Whichever
+// moved last (mouse or controller) owns focus.
+const Mouse = { drag: null, suppressClick: false, hoverEl: null, momentum: 0 };
+function hoverFocus(e) {
+  if (Mouse.drag?.moved) return;
+  const el = e.target.closest?.(".f");
+  if (!el || el === Mouse.hoverEl) return;
+  Mouse.hoverEl = el;
+  // Tabs switch pages on focus: with a mouse that takes a click, not a hover.
+  if (el === document.activeElement || el.classList.contains("tab")) return;
+  if (scopeEls().includes(el)) el.focus({ preventScroll: true });
+}
+addEventListener("pointermove", e => {
+  if (e.pointerType !== "mouse") return;
+  MouseCursor.show();
+  if (Mouse.drag) dragMove(e); else hoverFocus(e);
+}, { passive: true });
+addEventListener("pointerdown", e => {
+  if (e.pointerType !== "mouse") return;
+  MouseCursor.show();
+  if (e.button === 3) { e.preventDefault(); back(); return; }  // mouse back button
+  if (e.button !== 0) return;
+  const wrap = e.target.closest(".shelf-wrap");
+  if (!wrap || topLayer()) return;
+  const shelf = $(".shelf", wrap);
+  cancelAnimationFrame(Mouse.momentum);
+  Mouse.drag = { shelf, x0: e.clientX, start: shelf._x || 0, moved: false, samples: [[performance.now(), e.clientX]] };
+});
+addEventListener("pointerup", e => { if (e.pointerType === "mouse" && Mouse.drag) dragEnd(e); });
+addEventListener("pointercancel", () => { if (Mouse.drag) dragEnd(null); });
+addEventListener("mouseup", e => { if (e.button === 3 || e.button === 4) e.preventDefault(); });  // no history navigation
+addEventListener("contextmenu", e => { e.preventDefault(); if (!sleepingOrSaver()) back(); });
+// A drag never launches a game: swallow the click that ends it.
+addEventListener("click", e => { if (Mouse.suppressClick) { e.stopPropagation(); e.preventDefault(); Mouse.suppressClick = false; } }, true);
+function dragMove(e) {
+  const d = Mouse.drag, dx = e.clientX - d.x0;
+  if (!d.moved && Math.abs(dx) > 8) { d.moved = true; d.shelf.classList.add("dragging"); }
+  if (!d.moved) return;
+  const { maxPx } = shelfBounds(d.shelf);
+  let x = d.start - dx;
+  if (x < 0) x /= 3; else if (x > maxPx) x = maxPx + (x - maxPx) / 3;  // a little give at the ends
+  setShelfX(d.shelf, x, "none");
+  d.samples.push([performance.now(), e.clientX]);
+  if (d.samples.length > 6) d.samples.shift();
+}
+function dragEnd(e) {
+  const d = Mouse.drag; Mouse.drag = null;
+  d.shelf.classList.remove("dragging");
+  if (!d.moved) return;
+  Mouse.suppressClick = true;
+  setTimeout(() => { Mouse.suppressClick = false; }, 0);
+  // Momentum from the last few moves, then snap to a tile.
+  const [t0, x0] = d.samples[0], [t1, x1] = d.samples[d.samples.length - 1];
+  let v = t1 > t0 ? -(x1 - x0) / (t1 - t0) : 0;  // px per ms, in shelf direction
+  const { maxPx, step } = shelfBounds(d.shelf);
+  let x = d.shelf._x, last = performance.now();
+  const stepFrame = now => {
+    const dt = Math.min(32, now - last); last = now;
+    x += v * dt; v *= Math.pow(0.992, dt);
+    if (x < 0 || x > maxPx) v *= 0.6;
+    if (Math.abs(v) > 0.05) { setShelfX(d.shelf, x, "none"); Mouse.momentum = requestAnimationFrame(stepFrame); return; }
+    const snapped = Math.max(0, Math.min(maxPx, Math.round(x / step) * step));
+    setShelfX(d.shelf, snapped, "transform .35s var(--ease)");
+  };
+  Mouse.momentum = requestAnimationFrame(stepFrame);
+}
+addEventListener("wheel", e => {
+  if (sleepingOrSaver()) return;
+  const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? innerHeight : 1;
+  const wrap = e.target.closest(".shelf-wrap");
+  if (wrap && !topLayer()) {
+    e.preventDefault();
+    const shelf = $(".shelf", wrap);
+    const delta = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * unit;
+    const { maxPx } = shelfBounds(shelf);
+    cancelAnimationFrame(Mouse.momentum);
+    setShelfX(shelf, Math.max(0, Math.min(maxPx, (shelf._x || 0) + delta)), "transform .12s linear");
+    return;
+  }
+  const inner = e.target.closest(".scroll")?.querySelector(".scroll-inner");
+  if (inner) {
+    e.preventDefault();
+    const box = inner.parentElement.clientHeight;
+    setInnerY(inner, Math.max(0, Math.min(inner.scrollHeight - box, (inner._y || 0) + e.deltaY * unit)));
+    return;
+  }
+  const col = e.target.closest(".col, .layer, #modal");
+  if (col && col.scrollHeight > col.clientHeight) { e.preventDefault(); col.scrollTop += e.deltaY * unit; }
+}, { passive: false });
 addEventListener("resize", () => { MouseCursor.px = 0; MouseCursor.size(); });
 
 // The focused tile's soft colour blobs drift and swell slowly, each tile in
