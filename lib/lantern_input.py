@@ -154,6 +154,9 @@ class InputBridge:
         self.gate = None
         self.on_activity = None
         self.log = lambda msg: print(msg, flush=True)
+        # While a game streams, Moonlight gets the controllers to itself: the
+        # bridge closes every device and opens nothing until the stream ends.
+        self.paused = False
         if self.available:
             self.keymap = _key_map()
             self.remotemap = _remote_map()
@@ -178,6 +181,11 @@ class InputBridge:
         family = choose_family([p["family"] for p in pads], self.last_family, self.remembered_family, hint)
         return {"available": self.available, "error": self.error, "pads": pads, "family": family,
                 "keyboards": [d.name for d in devs if d.kind == "keyboard"]}
+
+    def set_paused(self, paused):
+        if paused != self.paused:
+            self.paused = paused
+            self.log("input: " + ("releasing controllers for the stream" if paused else "taking controllers back"))
 
     def has_pad(self, mac):
         mac = mac.upper()
@@ -259,12 +267,12 @@ class InputBridge:
             self._publish_pads()
             self._recompute()
 
-    def _drop(self, path):
+    def _drop(self, path, quiet=False):
         with self.lock:
             d = self.devices.pop(path, None)
         if not d:
             return
-        if d.kind == "pad":
+        if d.kind == "pad" and not quiet:
             self.log(f"input: controller removed: {d.name} ({path})")
         try:
             self.sel.unregister(d.dev.fd)
@@ -353,6 +361,15 @@ class InputBridge:
             return
         last_scan = 0
         while True:
+            if self.paused:
+                if self.devices:
+                    for path in list(self.devices):
+                        self._drop(path, quiet=True)
+                    self.ignored.clear()
+                    self.state = set()
+                time.sleep(0.25)
+                last_scan = 0
+                continue
             now = time.monotonic()
             if now - last_scan > 1.0:
                 try:

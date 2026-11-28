@@ -1242,6 +1242,7 @@ def end_stream():
 
 
 POWER.end_stream = end_stream
+POWER.on_mode = lambda mode: INPUT.set_paused(mode == "stream")
 POWER.wake_host = wake_selected_host
 POWER.maybe_update = maybe_auto_update
 

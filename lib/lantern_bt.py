@@ -627,8 +627,8 @@ class BlueZ:
         DualSense's feature report sometimes times out on the first connection),
         leaving a "connected" controller that does nothing. If no gamepad shows
         up, have the kernel probe it again. Returns True if a gamepad exists."""
-        if not (self.input and self.input.available):
-            return True
+        if not (self.input and self.input.available) or getattr(self.input, "paused", False):
+            return True  # (paused: a game has the controllers; Moonlight sees them directly)
         if self._wait(lambda: self.input.has_pad(mac), wait):
             return True
         if not self._dev(mac).get("Connected"):

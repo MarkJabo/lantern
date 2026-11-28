@@ -48,6 +48,7 @@ class Power:
         self.end_stream = None            # () -> None: stop Moonlight
         self.wake_host = None             # () -> None: Wake-on-LAN the selected host if it's offline
         self.maybe_update = None          # () -> None: install a pending update (called while asleep)
+        self.on_mode = None               # (mode) -> None: the screen changed (launcher / stream / ...)
         self._restore()
 
     # ------------------------------------------------------------ persistence
@@ -240,6 +241,8 @@ class Power:
                 if self.mode == "stream" and mode == "launcher":
                     self.last_input = now  # back from a game: start the idle clock fresh
                 self.mode = mode
+                if self.on_mode:
+                    self.on_mode(mode)
                 self.hub.publish("power", self.status())
 
             # Sleep timer (runs during streams too)
