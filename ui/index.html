@@ -29,9 +29,10 @@ html { font-size: calc(100vw / var(--ui-div, 100)); }
 html, body { height: 100%; overflow: hidden; background: var(--ink); color: var(--text);
   font-family: "Inter", "Inter Variable", system-ui, "DejaVu Sans", sans-serif;
   -webkit-font-smoothing: antialiased; cursor: none; user-select: none; }
-/* A mouse gets a cursor sized for the TV (it follows Interface size); it hides
-   again after a few seconds, or as soon as a controller or keyboard is used. */
-html.mouse, html.mouse * { cursor: var(--cursor, default) !important; }
+/* A mouse gets the system cursor, sized for the TV by the session
+   (XCURSOR_SIZE); it hides again after a few seconds, or as soon as a
+   controller or keyboard is used. A CSS cursor image would cost frames. */
+html.mouse, html.mouse * { cursor: default !important; }
 /* Performance notes (the Pi drives a 4K TV with this):
    - no full-screen filters, blend modes or backdrop blur (the screensaver's
      3-second blur-out is the one exception, and the view is hidden after it)
@@ -2136,7 +2137,7 @@ function applyPower(p) {
 function applyMotion() {
   // Interface size: rem = screen width / divisor (Standard 120, Large 100, Larger 90).
   document.documentElement.style.setProperty("--ui-div", { standard: 120, large: 100, larger: 90 }[S.settings.ui_scale] || 100);
-  MouseCursor.size();
+
   const reduce = !!S.settings.reduce_motion;
   document.body.classList.toggle("reduce-motion", reduce);
   document.body.classList.toggle("still", S.power.state !== "awake");
@@ -2144,23 +2145,10 @@ function applyMotion() {
   else if (document.activeElement?.dataset?.app && TileFX.tile !== document.activeElement) TileFX.attach(document.activeElement);
 }
 
-// Mouse cursor: drawn as an SVG at 1.8 rem (Chromium allows up to 128 px), so it
-// grows with the screen and the Interface size setting.
+// Mouse cursor: shown while the mouse is in use.
 const MouseCursor = {
-  timer: 0, px: 0,
-  size() {
-    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    const px = Math.min(128, Math.max(24, Math.round(rem * 1.8)));
-    if (px === this.px) return;
-    this.px = px;
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}" viewBox="0 0 24 24">` +
-      `<path d="M3 2 L3 19 L7.6 15 L10.6 22 L13.6 20.7 L10.7 14 L17 14 Z" fill="#fff" stroke="#14110f" ` +
-      `stroke-width="1.4" stroke-linejoin="round"/></svg>`;
-    const hot = Math.round(px * 3 / 24);
-    document.documentElement.style.setProperty("--cursor", `url("data:image/svg+xml,${encodeURIComponent(svg)}") ${hot} ${Math.round(px * 2 / 24)}, default`);
-  },
+  timer: 0,
   show() {
-    if (!this.px) this.size();
     document.documentElement.classList.add("mouse");
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.hide(), 3000);
@@ -2173,7 +2161,7 @@ const MouseCursor = {
 // ---------- Mouse: hover focuses (like a controller), click activates, the
 // wheel and click-drag scroll, right-click / back button go back. Whichever
 // moved last (mouse or controller) owns focus.
-const Mouse = { drag: null, suppressClick: false, hoverEl: null, momentum: 0 };
+const Mouse = { drag: null, suppressClick: false, hoverEl: null };
 function hoverFocus(e) {
   if (Mouse.drag?.moved) return;
   const el = e.target.closest?.(".f");
@@ -2196,8 +2184,12 @@ addEventListener("pointerdown", e => {
   const wrap = e.target.closest(".shelf-wrap");
   if (!wrap || topLayer()) return;
   const shelf = $(".shelf", wrap);
-  cancelAnimationFrame(Mouse.momentum);
-  Mouse.drag = { shelf, x0: e.clientX, start: shelf._x || 0, moved: false, samples: [[performance.now(), e.clientX]] };
+  // Freeze any running glide where it is, measure once, then follow the mouse
+  // with transform updates only.
+  const now = new DOMMatrixReadOnly(getComputedStyle(shelf).transform).m41;
+  setShelfX(shelf, -now, "none");
+  Mouse.drag = { shelf, x0: e.clientX, start: -now, moved: false, bounds: shelfBounds(shelf),
+                 samples: [[performance.now(), e.clientX]] };
 });
 addEventListener("pointerup", e => { if (e.pointerType === "mouse" && Mouse.drag) dragEnd(e); });
 addEventListener("pointercancel", () => { if (Mouse.drag) dragEnd(null); });
@@ -2209,10 +2201,11 @@ function dragMove(e) {
   const d = Mouse.drag, dx = e.clientX - d.x0;
   if (!d.moved && Math.abs(dx) > 8) { d.moved = true; d.shelf.classList.add("dragging"); }
   if (!d.moved) return;
-  const { maxPx } = shelfBounds(d.shelf);
+  const { maxPx } = d.bounds;
   let x = d.start - dx;
   if (x < 0) x /= 3; else if (x > maxPx) x = maxPx + (x - maxPx) / 3;  // a little give at the ends
-  setShelfX(d.shelf, x, "none");
+  d.shelf._x = x;
+  d.shelf.style.transform = `translateX(${-x}px)`;
   d.samples.push([performance.now(), e.clientX]);
   if (d.samples.length > 6) d.samples.shift();
 }
@@ -2222,20 +2215,15 @@ function dragEnd(e) {
   if (!d.moved) return;
   Mouse.suppressClick = true;
   setTimeout(() => { Mouse.suppressClick = false; }, 0);
-  // Momentum from the last few moves, then snap to a tile.
+  // Momentum: glide on with the release speed, decelerating, and land on a
+  // tile. One CSS transition, so the compositor animates it (smooth at 4K).
   const [t0, x0] = d.samples[0], [t1, x1] = d.samples[d.samples.length - 1];
-  let v = t1 > t0 ? -(x1 - x0) / (t1 - t0) : 0;  // px per ms, in shelf direction
-  const { maxPx, step } = shelfBounds(d.shelf);
-  let x = d.shelf._x, last = performance.now();
-  const stepFrame = now => {
-    const dt = Math.min(32, now - last); last = now;
-    x += v * dt; v *= Math.pow(0.992, dt);
-    if (x < 0 || x > maxPx) v *= 0.6;
-    if (Math.abs(v) > 0.05) { setShelfX(d.shelf, x, "none"); Mouse.momentum = requestAnimationFrame(stepFrame); return; }
-    const snapped = Math.max(0, Math.min(maxPx, Math.round(x / step) * step));
-    setShelfX(d.shelf, snapped, "transform .35s var(--ease)");
-  };
-  Mouse.momentum = requestAnimationFrame(stepFrame);
+  const v = t1 > t0 && performance.now() - t1 < 80 ? -(x1 - x0) / (t1 - t0) : 0;  // px per ms
+  const { maxPx, step } = d.bounds;
+  const glide = Math.sign(v) * Math.min(Math.abs(v) * Math.abs(v) / (2 * 0.0025), step * 6);  // v^2 / 2a
+  const target = Math.max(0, Math.min(maxPx, Math.round((d.shelf._x + glide) / step) * step));
+  const ms = Math.round(Math.min(900, Math.max(300, Math.abs(target - d.shelf._x) / Math.max(0.6, Math.abs(v)) * 2)));
+  setShelfX(d.shelf, target, `transform ${ms}ms cubic-bezier(.15, .85, .25, 1)`);
 }
 addEventListener("wheel", e => {
   if (sleepingOrSaver()) return;
@@ -2246,7 +2234,6 @@ addEventListener("wheel", e => {
     const shelf = $(".shelf", wrap);
     const delta = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * unit;
     const { maxPx } = shelfBounds(shelf);
-    cancelAnimationFrame(Mouse.momentum);
     setShelfX(shelf, Math.max(0, Math.min(maxPx, (shelf._x || 0) + delta)), "transform .12s linear");
     return;
   }
@@ -2260,7 +2247,6 @@ addEventListener("wheel", e => {
   const col = e.target.closest(".col, .layer, #modal");
   if (col && col.scrollHeight > col.clientHeight) { e.preventDefault(); col.scrollTop += e.deltaY * unit; }
 }, { passive: false });
-addEventListener("resize", () => { MouseCursor.px = 0; MouseCursor.size(); });
 
 // The focused tile's soft colour blobs drift and swell slowly, each tile in
 // its own way (from its name), and ease back to rest when focus leaves. Only

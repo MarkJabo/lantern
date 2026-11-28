@@ -76,6 +76,32 @@ while true; do
   # troubleshooting: ~/.config/lantern/cage.env, shell syntax. Read in a
   # subshell, so nothing in it outlives this one launch.
   (
+  # A mouse cursor sized for the TV: Chromium draws the system cursor theme at
+  # XCURSOR_SIZE (a CSS cursor image would cost the shelf a third of its
+  # frames at 4K). About 1.8 rem, from the TV's resolution and Interface
+  # size, snapped to a size the theme has; a change applies at the next launch.
+  if [ -d /usr/share/icons/Adwaita/cursors ]; then
+    export XCURSOR_THEME=Adwaita
+    XCURSOR_SIZE="$(python3 - "$HOME/.config/lantern/settings.json" <<'PY' 2>/dev/null || echo 48
+import glob, json, sys
+width = 1920
+for c in sorted(glob.glob("/sys/class/drm/card*-HDMI-A-*")):
+    try:
+        if open(c + "/status").read().strip() == "connected":
+            width = int(open(c + "/modes").readline().split("x")[0])
+            break
+    except (OSError, ValueError):
+        pass
+try:
+    scale = json.load(open(sys.argv[1])).get("ui_scale", "large")
+except (OSError, ValueError):
+    scale = "large"
+want = width / {"standard": 120, "large": 100, "larger": 90}.get(scale, 100) * 1.8
+print(min((24, 30, 36, 48, 72, 96), key=lambda s: abs(s - want)))
+PY
+)"
+    export XCURSOR_SIZE
+  fi
   CAGE_ARGS="-s"
   if [ -f "$HOME/.config/lantern/cage.env" ]; then
     set -a
