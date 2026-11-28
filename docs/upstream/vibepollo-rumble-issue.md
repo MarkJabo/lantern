@@ -1,8 +1,32 @@
 # Draft: Vibepollo issue (not submitted yet)
 
-Status: draft for review. File it only if rumble still sticks on the current
-Vibepollo (it seemed fixed after updating from 2.0.6 to 2.23.4). Before filing,
-reproduce once more with `min_log_level = debug` and paste the fresh log lines.
+Status: draft for review. **Not reproduced on a current version yet**, so
+don't file it as is.
+
+What's known:
+
+- It happened on Vibepollo 2.0.6 with the gamepad type set to *Vibepollo
+  Virtual Gamepad (automatic)* (`gamepad = vhf`), which creates a *VHF
+  DualSense*.
+- After updating to 2.23.4 the `gamepad` line was gone from the config, and
+  with the type on automatic every session since then created a *DualShock 4
+  through ViGEmBus* ("Gamepad 0 will be DualShock 4 controller (auto-selected
+  by client-reported type)"). Rumble stopped sticking, but that path never
+  goes through the VHF feedback code, so the bug wasn't fixed as far as we
+  know, just avoided.
+
+Before filing:
+
+1. Update to the newest Vibepollo (2.23.6 is offered; 2.23.4 is a prerelease
+   build).
+2. Set the gamepad type to *Vibepollo Virtual Gamepad (automatic)*
+   (`gamepad = vhf`) and confirm the log says "VHF gamepad 0 created as a
+   DualSense controller".
+3. Set `min_log_level = debug` (prerelease builds already default to debug;
+   release builds don't), play until something vibrates, and check whether
+   the rumble stops.
+4. If it sticks, paste the fresh "VHF feedback poll summary" lines below and
+   file it. If it doesn't, drop this draft.
 
 ## Title
 
@@ -12,9 +36,9 @@ VHF DualSense: rumble never stops after the first in-game vibration (stop is ded
 
 **Setup**
 
-- Vibepollo 2.0.6 on Windows 11, gamepad type automatic (`vhf`), which creates
-  a *VHF DualSense*. The "DualSense USB audio and haptics" transport is not in
-  use.
+- Vibepollo (version: fill in) on Windows 11, gamepad type *Vibepollo
+  Virtual Gamepad (automatic)* (`vhf`), which creates a *VHF DualSense*. The
+  "DualSense USB audio and haptics" transport is not installed.
 - Client: stock Moonlight (moonlight-qt) on Linux (Raspberry Pi 5), physical
   DualSense over Bluetooth, driven through SDL's HIDAPI driver. Adaptive
   triggers work.
@@ -22,10 +46,11 @@ VHF DualSense: rumble never stops after the first in-game vibration (stop is ded
 **What happens**
 
 The first in-game vibration (a hit or an explosion) starts rumble on the
-client, and it never stops until the session ends. It has also happened with
-other clients, so it doesn't look client-specific.
+client, and it never stops until the session ends. With the gamepad type on
+automatic (a DualShock 4 through ViGEmBus) it doesn't happen.
 
-**Log** (`min_log_level = debug`), one session:
+**Log** (`min_log_level = debug`), one session on 2.0.6 (replace with a
+current one):
 
 ```
 02:31:04 Info:  VHF gamepad 0 created as a DualSense controller
@@ -54,4 +79,5 @@ When the game stops rumble, the client receives low=0 high=0.
 
 **Workaround**
 
-Turning off "Forward controller rumble".
+Turning off "Forward controller rumble", or using the DualShock 4 type
+(no adaptive triggers then).
