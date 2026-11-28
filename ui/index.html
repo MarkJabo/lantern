@@ -19,6 +19,7 @@ html { font-size: calc(100vw / 120); }
   --amber: #f5b75c;
   --amber-hot: #ffd18a;
   --ember: #e26d3d;
+  --violet: #5b3a8c;
   --ok: #8fd694;
   --bad: #ef7a6a;
   --radius: .9rem;
@@ -29,14 +30,19 @@ html, body { height: 100%; overflow: hidden; background: var(--ink); color: var(
   font-family: "Inter", "Inter Variable", system-ui, "DejaVu Sans", sans-serif;
   -webkit-font-smoothing: antialiased; cursor: none; user-select: none; }
 /* Performance notes (the Pi drives a 4K TV with this):
-   - no full-screen filters, blend modes or backdrop blur
+   - no full-screen filters, blend modes or backdrop blur (the screensaver's
+     3-second blur-out is the one exception, and the view is hidden after it)
    - only transform/opacity animate; shadows are painted once, never transitioned
    - big static decorations get their own compositor layer */
-body::before { /* the lantern glow */
+#app::before { /* the lantern glow */
   content: ""; position: fixed; inset: -20vh -10vw auto auto; width: 70vw; height: 80vh;
   background: radial-gradient(closest-side, rgba(245, 183, 92, .13), rgba(226, 109, 61, .05) 55%, transparent 75%);
   pointer-events: none; z-index: 0; transition: transform 1.2s var(--ease); will-change: transform; }
-body.on-play::before { transform: translate(-8vw, 4vh); }
+body.on-play #app::before { transform: translate(-8vw, 4vh); }
+#app { position: fixed; inset: 0; }
+#app.saver-out { animation: blurout 3s var(--ease) forwards; }
+#app.saver-hidden { visibility: hidden; }
+@keyframes blurout { to { filter: blur(14px) brightness(.35); } }
 
 /* ------------------------------------------------ top bar */
 header { position: relative; z-index: 2; display: flex; align-items: center; gap: 2.5rem;
@@ -53,17 +59,25 @@ nav { display: flex; gap: .4rem; }
   background: var(--amber); box-shadow: 0 0 .6rem var(--amber); }
 .tab:focus { background: var(--text); color: var(--ink); }
 .tab:focus::after { opacity: 0; }
-.status { margin-left: auto; display: flex; align-items: center; gap: 1.4rem; color: var(--dim); font-size: 1rem; }
-.pill { display: flex; align-items: center; gap: .5rem; }
-.dot { width: .55rem; height: .55rem; border-radius: 50%; background: var(--faint); }
+.status { margin-left: auto; display: flex; align-items: center; gap: 1.2rem; color: var(--dim); font-size: 1rem; }
+.pill { display: flex; align-items: center; gap: .5rem; white-space: nowrap; }
+.pill svg { width: 1.2rem; height: 1.2rem; }
+.pill .bat { color: var(--faint); font-variant-numeric: tabular-nums; }
+.pill .bat.low { color: var(--bad); }
+.chipbar { display: flex; gap: .6rem; }
+.chipbar .c { font-size: .9rem; font-weight: 600; padding: .3rem .8rem; border-radius: 99rem; background: var(--ink-3); color: var(--dim); display: flex; gap: .4rem; align-items: center; }
+.chipbar .c.amber { color: var(--amber); background: rgba(245,183,92,.1); }
+.dot { width: .55rem; height: .55rem; border-radius: 50%; background: var(--faint); flex: 0 0 auto; }
 .dot.ok { background: var(--ok); box-shadow: 0 0 .5rem var(--ok); }
 .dot.bad { background: var(--bad); }
 .dot.warn { background: var(--amber); }
 #clock { color: var(--text); font-variant-numeric: tabular-nums; font-size: 1.2rem; font-weight: 300; }
-.power { font: inherit; background: none; border: 1px solid var(--line); color: var(--dim);
+.power { font: inherit; background: none; border: 1px solid var(--line); color: var(--dim); position: relative;
   width: 2.8rem; height: 2.8rem; border-radius: 50%; display: grid; place-items: center; outline: none; }
 .power svg { width: 1.2rem; height: 1.2rem; }
 .power:focus { background: var(--text); color: var(--ink); border-color: transparent; }
+.power .badge-dot { position: absolute; top: .1rem; right: .1rem; width: .6rem; height: .6rem; border-radius: 50%; background: var(--amber); display: none; }
+.power.has-update .badge-dot { display: block; }
 
 /* ------------------------------------------------ pages */
 main { position: relative; z-index: 1; height: calc(100vh - 5rem); }
@@ -73,6 +87,7 @@ main { position: relative; z-index: 1; height: calc(100vh - 5rem); }
 h1 { font-weight: 250; font-size: 3.4rem; letter-spacing: -.02em; line-height: 1.05; }
 h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: uppercase; color: var(--dim); margin-bottom: 1.1rem; }
 .lede { color: var(--dim); font-size: 1.15rem; margin-top: .8rem; max-width: 48rem; line-height: 1.5; }
+.lede b { color: var(--text); font-weight: 600; }
 
 /* focus language: everything focusable lifts and gets a warm edge */
 .f { outline: none; transition: transform .16s var(--ease), background-color .12s, border-color .12s, color .12s; }
@@ -94,13 +109,17 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 .tile .art { position: absolute; inset: 0; }
 .tile .glyph { position: absolute; left: 1.2rem; top: 1rem; font-size: 5.5rem; font-weight: 200; line-height: 1; letter-spacing: -.04em; color: rgba(255, 245, 235, .34); }
 .tile .name { position: absolute; left: 1.2rem; right: 1.2rem; bottom: 1.1rem; font-size: 1.15rem; font-weight: 600; line-height: 1.25; text-shadow: 0 .1rem .5rem rgba(0,0,0,.5); }
+.tile .badge { position: absolute; right: .8rem; top: .8rem; font-size: .75rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+  padding: .25rem .55rem; border-radius: .4rem; background: rgba(12,10,15,.7); color: var(--amber-hot); }
 .tile:focus { transform: translateY(-.8rem) scale(1.06); box-shadow: 0 0 0 .22rem var(--amber), 0 1.4rem 2.6rem rgba(0,0,0,.55); }
 .tile.special { background: transparent; border: 2px dashed var(--line); display: grid; place-items: center; color: var(--dim); text-align: center; }
 .tile.special:focus { border-color: var(--amber); color: var(--text); }
 .empty { margin-top: 3rem; max-width: 50rem; }
 .empty .btns { margin-top: 2rem; }
-.hint-row { position: absolute; bottom: 2rem; left: 4rem; right: 4rem; display: flex; gap: 2.4rem; color: var(--faint); font-size: .95rem; }
-.kbd { display: inline-grid; place-items: center; min-width: 1.6rem; height: 1.6rem; padding: 0 .4rem; border-radius: .4rem; border: 1px solid var(--faint); color: var(--dim); font-size: .8rem; font-weight: 700; margin-right: .5rem; }
+.hint-row { position: absolute; bottom: 2rem; left: 4rem; right: 4rem; display: flex; gap: 2.6rem; color: var(--faint); font-size: .95rem; align-items: center; }
+.hint-row > span { display: flex; align-items: center; gap: .4rem; }
+.kbd { display: inline-grid; place-items: center; min-width: 1.6rem; height: 1.6rem; padding: 0 .45rem; border-radius: .4rem; border: 1px solid var(--faint); color: var(--dim); font-size: .8rem; font-weight: 700; }
+.hint-row .lbl { margin-left: .3rem; }
 
 /* ------------------------------------------------ cards / lists */
 .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 3rem; margin-top: 2.5rem; height: calc(100% - 9rem); }
@@ -116,6 +135,7 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 .row .v { color: var(--amber-hot); font-size: 1.1rem; font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: .7rem; }
 .row .v .arr { color: var(--faint); opacity: 0; }
 .row:focus .v .arr { opacity: 1; }
+.row .v.def { color: var(--dim); }
 .ico { width: 2.6rem; height: 2.6rem; border-radius: .7rem; background: var(--ink-3); display: grid; place-items: center; color: var(--dim); flex: 0 0 auto; }
 .ico svg { width: 1.4rem; height: 1.4rem; }
 .row:focus .ico { color: var(--amber); }
@@ -131,9 +151,12 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
   padding: .9rem 1.6rem; border-radius: 99rem; display: inline-flex; align-items: center; gap: .6rem; margin-right: .7rem; }
 .btn.primary { background: var(--amber); color: var(--ink); border-color: transparent; }
 .btn:focus { background: var(--text); color: var(--ink); transform: scale(1.05); }
+.btn svg { width: 1.2rem; height: 1.2rem; }
 .note { color: var(--dim); font-size: 1.05rem; line-height: 1.6; }
 .note b { color: var(--text); font-weight: 600; }
 .note.bad { color: var(--bad); }
+.warnbox { margin-top: 1.2rem; padding: 1rem 1.2rem; border-radius: var(--radius); background: rgba(239,122,106,.08); border: 1px solid rgba(239,122,106,.25); color: #f4b0a4; font-size: 1rem; line-height: 1.5; }
+.warnbox p + p { margin-top: .4rem; }
 .panel { background: var(--ink-2); border: 1px solid var(--line); border-radius: calc(var(--radius) * 1.4); padding: 2rem; }
 .steps { counter-reset: s; display: flex; flex-direction: column; gap: 1.1rem; margin-top: 1rem; }
 .steps li { list-style: none; display: flex; gap: 1rem; color: var(--dim); font-size: 1.05rem; line-height: 1.5; }
@@ -183,30 +206,84 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 .progress .p.done { color: var(--faint); }
 .progress .p i { width: 1.4rem; display: inline-grid; place-items: center; font-style: normal; }
 
-.toast { position: fixed; z-index: 70; left: 50%; bottom: 3rem; transform: translate(-50%, 2rem); opacity: 0;
+.toast { position: fixed; z-index: 90; left: 50%; bottom: 3rem; transform: translate(-50%, 2rem); opacity: 0;
   background: var(--text); color: var(--ink); padding: 1rem 1.6rem; border-radius: 99rem; font-size: 1.1rem; font-weight: 600;
   transition: transform .3s var(--ease), opacity .3s; will-change: transform, opacity; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .toast.bad { background: var(--bad); }
+
+/* ------------------------------------------------ "wants to connect" card */
+.offer { position: fixed; z-index: 45; right: 3rem; bottom: 3rem; width: 30rem; background: var(--ink-2); border: 1px solid rgba(245,183,92,.4);
+  border-radius: 1.2rem; padding: 1.4rem 1.6rem; display: none; box-shadow: 0 1.5rem 3rem rgba(0,0,0,.5); }
+.offer.open { display: block; animation: rise .3s var(--ease); }
+.offer .t { font-size: 1.2rem; font-weight: 600; display: flex; gap: .8rem; align-items: center; }
+.offer .t svg { width: 1.6rem; height: 1.6rem; color: var(--amber); flex: 0 0 auto; }
+.offer .s { color: var(--dim); margin: .4rem 0 1rem; font-size: 1rem; }
+.offer .btn { font-size: 1rem; padding: .7rem 1.3rem; }
+
+/* ------------------------------------------------ full-screen layers */
+.layer { position: fixed; inset: 0; display: none; background: var(--ink); }
+.layer.open { display: block; animation: fade .35s; }
+/* Auto-pair moment */
+#moment { z-index: 75; place-items: center; text-align: center; background: rgba(12,10,15,.97); }
+#moment.open { display: grid; }
+#moment .big-pad { width: 9rem; height: 9rem; margin: 0 auto 2rem; color: var(--amber); filter: drop-shadow(0 0 2rem rgba(245,183,92,.35)); }
+#moment.ready .big-pad { color: var(--ok); filter: drop-shadow(0 0 2rem rgba(143,214,148,.35)); }
+#moment.failed .big-pad { color: var(--bad); filter: none; }
+#moment h1 { font-size: 3.6rem; }
+#moment .lede { margin: 1rem auto 0; font-size: 1.4rem; max-width: 60rem; }
+/* First-run welcome */
+#onboard { z-index: 55; padding: 4rem 5rem; }
+#onboard::before { content: ""; position: fixed; inset: -20vh -10vw auto auto; width: 70vw; height: 80vh; pointer-events: none;
+  background: radial-gradient(closest-side, rgba(245, 183, 92, .12), rgba(226, 109, 61, .05) 55%, transparent 75%); }
+#onboard .ob-head { display: flex; align-items: center; gap: 1.6rem; color: var(--dim); font-size: 1rem; position: relative; }
+#onboard .ob-steps { display: flex; gap: .5rem; margin-left: auto; }
+#onboard .ob-steps i { width: 2.4rem; height: .3rem; border-radius: 1rem; background: var(--ink-3); }
+#onboard .ob-steps i.on { background: var(--amber); }
+#onboard .ob-body { position: relative; margin-top: 3rem; }
+#onboard h1 { font-size: 4.2rem; }
+.pads4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1.6rem; margin-top: 2.6rem; }
+.padcard { background: var(--ink-2); border: 1px solid var(--line); border-radius: 1.2rem; padding: 1.6rem 1.4rem 1.4rem; }
+.padcard svg { width: 100%; height: 10.5rem; display: block; }
+.padcard .n { font-size: 1.25rem; font-weight: 600; margin-top: 1rem; }
+.padcard .h { color: var(--dim); font-size: 1rem; line-height: 1.45; margin-top: .4rem; }
+.padcard .h b { color: var(--amber-hot); font-weight: 600; }
+.glow-btn { fill: var(--amber); filter: drop-shadow(0 0 4px rgba(245,183,92,.9)); animation: flicker 1.6s infinite; }
+.ob-status { margin-top: 2rem; font-size: 1.2rem; color: var(--dim); display: flex; gap: 1rem; align-items: center; min-height: 3.4rem; }
+.ob-status.ok { color: var(--ok); }
+.ob-actions { margin-top: 2rem; }
+.ob-list { max-width: 56rem; margin-top: 2.4rem; }
+/* Screensaver + sleep */
+#saver { position: fixed; inset: 0; z-index: 80; background: #050407; opacity: 0; pointer-events: none; transition: opacity 2.2s ease; display: none; }
+#saver.show { display: block; }
+#saver.on { opacity: 1; }
+#saver canvas { width: 100vw; height: 100vh; display: block; opacity: .4; }
+#sleep { position: fixed; inset: 0; z-index: 85; background: #000; display: none; }
+#sleep.open { display: block; animation: fade 1.2s; }
+#sleep .msg { position: absolute; color: #3a3540; font-size: 1.1rem; display: flex; gap: .8rem; align-items: center; transition: left 2s, top 2s; }
+#sleep .msg i { width: .6rem; height: .85rem; border-radius: 50% 50% 45% 45%; background: #6b4a24; }
 </style>
 </head>
 <body class="on-play">
 
+<div id="app">
 <header>
   <div class="mark"><i></i>lantern</div>
   <nav id="tabs">
     <button class="tab f active" data-page="play">Play</button>
-    <button class="tab f" data-page="hosts">Hosts</button>
+    <button class="tab f" data-page="hosts">PCs</button>
     <button class="tab f" data-page="controllers">Controllers</button>
     <button class="tab f" data-page="network">Network</button>
     <button class="tab f" data-page="settings">Settings</button>
   </nav>
   <div class="status">
+    <span class="chipbar" id="chips"></span>
     <span class="pill" id="st-net"><span class="dot"></span><span>Network</span></span>
-    <span class="pill" id="st-pads"><span class="dot"></span><span>No controllers</span></span>
+    <span class="chipbar" id="st-pads"></span>
     <span id="clock">--:--</span>
     <button class="power f" id="power-btn" aria-label="Power">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></svg>
+      <span class="badge-dot"></span>
     </button>
   </div>
 </header>
@@ -215,44 +292,41 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
   <!-- PLAY -->
   <section class="page active" id="page-play">
     <div id="play-body"></div>
-    <div class="hint-row">
-      <span><span class="kbd">A</span>Play</span>
-      <span><span class="kbd">LB</span><span class="kbd">RB</span>Switch tabs</span>
-      <span><span class="kbd">Start</span><span class="kbd">Select</span><span class="kbd">L1</span><span class="kbd">R1</span>hold mid-game to leave the stream</span>
-    </div>
+    <div class="hint-row" id="hint-row"></div>
   </section>
 
-  <!-- HOSTS -->
+  <!-- PCs -->
   <section class="page" id="page-hosts">
-    <h1>Hosts</h1>
-    <p class="lede">The computers you stream from. Each one needs Sunshine installed and running.</p>
+    <h1>Your PCs</h1>
+    <p class="lede">The PCs you play games from. Each one needs Sunshine running.</p>
     <div class="cols">
-      <div class="col"><h2>Your hosts</h2><div class="list" id="host-list"></div><div class="list" id="host-extra"></div></div>
-      <div class="col"><h2>Found nearby &amp; on Tailscale</h2><div class="list" id="discover-list"></div><div id="discover-note"></div></div>
+      <div class="col"><h2>Added</h2><div class="list" id="host-list"></div><div class="list" id="host-extra"></div></div>
+      <div class="col"><h2>Found nearby</h2><div class="list" id="discover-list"></div><div id="discover-note"></div></div>
     </div>
   </section>
 
   <!-- CONTROLLERS -->
   <section class="page" id="page-controllers">
     <h1>Controllers</h1>
-    <p class="lede">Pair a controller once and it reconnects on its own whenever you turn it on.</p>
+    <p class="lede">Pair a controller once. After that, it connects by itself when you turn it on.</p>
     <div class="cols">
       <div class="col">
-        <h2>Devices</h2>
+        <h2>Your controllers</h2>
         <div class="list" id="bt-actions"></div>
         <div class="list" id="bt-list"></div>
         <div id="bt-note"></div>
       </div>
       <div class="col">
-        <h2>Putting a controller in pairing mode</h2>
+        <h2>Pairing mode</h2>
         <div class="panel">
           <ul class="steps">
-            <li><span><b>PlayStation 5 (DualSense):</b> hold <b>PS</b> and <b>Create</b> together until the light bar blinks fast.</span></li>
-            <li><span><b>Xbox:</b> turn it on, then hold the small <b>pair</b> button on top until the logo blinks fast.</span></li>
-            <li><span><b>Switch Pro / 8BitDo:</b> hold the <b>sync</b> button until the lights sweep.</span></li>
-            <li><span>Then press <b>Scan</b>, and choose the controller when it shows up.</span></li>
+            <li><span><b>DualSense (PS5):</b> hold <b>PS</b> and <b>Create</b> until the light bar flashes quickly.</span></li>
+            <li><span><b>Xbox:</b> turn it on, then hold the small <b>pair</b> button on top until the Xbox button flashes quickly.</span></li>
+            <li><span><b>Switch Pro:</b> hold the small <b>sync</b> button on top until the lights sweep.</span></li>
+            <li><span><b>8BitDo:</b> hold the <b>pair</b> button for 3 seconds until the light flashes quickly.</span></li>
           </ul>
-          <p class="note" style="margin-top:1.6rem">No controller paired yet? Plug a DualSense or Xbox controller in with a USB cable, or use a keyboard. Both work right away.</p>
+          <p class="note" style="margin-top:1.4rem">Lantern spots a controller in pairing mode on its own within a few seconds. You can also choose <b>Scan</b>.</p>
+          <p class="note" style="margin-top:.8rem">No wireless controller yet? Plug one in with a USB cable, or use a keyboard. Both work right away.</p>
         </div>
       </div>
     </div>
@@ -261,10 +335,10 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
   <!-- NETWORK -->
   <section class="page" id="page-network">
     <h1>Network</h1>
-    <p class="lede">Ethernet gives you the lowest latency. Tailscale lets you play from anywhere, even when your gaming PC is on another network.</p>
+    <p class="lede">A network cable gives you the smoothest stream. Tailscale lets you play when you're away from home.</p>
     <div class="cols">
       <div class="col">
-        <h2>This device</h2>
+        <h2>This Pi</h2>
         <div class="list" id="net-list"></div>
       </div>
       <div class="col">
@@ -276,16 +350,22 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 
   <!-- SETTINGS -->
   <section class="page" id="page-settings">
-    <h1>Stream settings</h1>
+    <h1>Settings</h1>
     <div class="settings">
       <div class="scroll"><div class="scroll-inner" id="settings-list"></div></div>
       <div><div class="explain panel" id="settings-explain"></div></div>
     </div>
   </section>
 </main>
+</div>
 
 <div class="scrim" id="scrim"><div class="modal" id="modal"></div></div>
+<div class="offer" id="offer"></div>
+<div class="layer" id="onboard"></div>
+<div class="layer" id="moment"></div>
 <div class="launching" id="launching"><div><div class="flame"></div><h1 id="launch-title"></h1><p class="lede" id="launch-sub" style="margin:0 auto"></p></div></div>
+<div id="saver"><canvas id="saver-canvas" width="320" height="180"></canvas></div>
+<div id="sleep"><div class="msg"><i></i><span>Asleep. Press any button to wake Lantern.</span></div></div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -312,7 +392,7 @@ let toastTimer;
 function toast(msg, bad = false) {
   const t = $("#toast");
   t.textContent = msg; t.className = "toast show" + (bad ? " bad" : "");
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = "toast", 3200);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = "toast", 3600);
 }
 // "DualSense Wireless Controller" -> "DualSense"
 const shortName = n => (String(n || "").replace(/\s*wireless controller$/i, "").trim() || "Controller");
@@ -332,7 +412,21 @@ const ICON = {
   restart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 12a8 8 0 1 0 2.4-5.7L4 8.5"/><path d="M4 3.5v5h5"/></svg>',
   off: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></svg>',
   down: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>',
+  zz: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h6l-6 8h6M14 4h6l-6 8h6"/></svg>',
+  clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/></svg>',
+  tv: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="2" y="5" width="20" height="13" rx="2"/><path d="M8 21h8"/></svg>',
+  wake: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 3v3M5.6 5.6l2.1 2.1M3 12h3M18.4 5.6l-2.1 2.1M21 12h-3"/><path d="M8 16a4 4 0 1 1 8 0v4H8z"/></svg>',
+  sliders: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>',
 };
+
+// Controller button names follow the controller in use, never a mix:
+// PlayStation names for DualSense/DualShock, Xbox names for everything else.
+const LABELS = {
+  xbox: { a: "A", b: "B", y: "Y", start: "Menu", select: "View", lb: "LB", rb: "RB", home: "Xbox" },
+  ps: { a: "Cross", b: "Circle", y: "Triangle", start: "Options", select: "Create", lb: "L1", rb: "R1", home: "PS" },
+};
+const BTN = k => (LABELS[S.input.family] || LABELS.xbox)[k];
+const kbd = k => `<span class="kbd">${esc(BTN(k))}</span>`;
 
 // Deterministic warm-ish art for each game, so the grid has character
 // without needing box art.
@@ -380,14 +474,22 @@ const S = {
   page: "play", hosts: [], system: {}, settings: {}, schema: [],
   activeHost: store.get("lantern.host") || null,
   apps: {}, appsErr: {}, bt: [], scanning: false, ts: null, discovered: null,
-  focusedApp: null, input: { available: false, pads: [] },
+  focusedApp: null, input: { available: false, pads: [], family: "xbox", keyboards: [] },
+  power: { state: "awake", mode: "launcher" }, cec: {}, update: {}, profiles: {}, wokeAt: 0,
 };
+const asleep = () => S.power.state === "asleep";
+
+function selectHost(address) {
+  S.activeHost = address; store.set("lantern.host", address);
+  api("/api/hosts/select", { address }).catch(() => {});
+}
 
 function applyHosts(hosts) {
-  const before = JSON.stringify(S.hosts.map(h => [h.address, h.online, h.paired, h.name]));
+  const sig = h => JSON.stringify(h.map(x => [x.address, x.online, x.paired, x.name, x.checked]));
+  const before = sig(S.hosts);
   S.hosts = hosts;
   if (!S.hosts.find(h => h.address === S.activeHost)) S.activeHost = (S.hosts.find(h => h.online) || S.hosts[0] || {}).address || null;
-  if (before === JSON.stringify(S.hosts.map(h => [h.address, h.online, h.paired, h.name]))) return;
+  if (before === sig(S.hosts)) return;
   if (S.page === "hosts") renderHostList();
   if (S.page === "play" && !$("#scrim.open")) {
     const had = document.activeElement;
@@ -400,21 +502,27 @@ function applyHosts(hosts) {
 async function refreshState() {
   try {
     const d = await api("/api/state");
-    Object.assign(S, { system: d.system, settings: d.settings, schema: d.schema });
+    Object.assign(S, { system: d.system, settings: d.settings, schema: d.schema, cec: d.cec || {}, update: d.update || {} });
     if (d.input) S.input = d.input;
+    if (d.power) applyPower(d.power);
+    if (d.selected_host && d.hosts.find(h => h.address === d.selected_host)) S.activeHost = d.selected_host;
     applyHosts(d.hosts);
     renderStatus();
-  } catch (e) { /* API restarting; try again on next tick */ }
+    return d;
+  } catch (e) { return null; /* API restarting; try again on next tick */ }
 }
 
 // ============================================================ navigation
 // Spatial navigation: pick the nearest focusable element in the pressed
-// direction, scoped to the open modal or the current page + top bar.
+// direction, scoped to the topmost open layer (modal, auto-pair moment,
+// welcome screens) or the current page + top bar + the "wants to connect" card.
+function topLayer() { return $("#moment.open") || $("#scrim.open") || $("#onboard.open"); }
 function scopeEls() {
-  const scrim = $("#scrim.open");
-  const root = scrim ? scrim : document;
+  const layer = topLayer();
+  const root = layer || document;
   return $$(".f", root).filter(el => {
-    if (!scrim && el.closest(".page") && !el.closest(".page.active")) return false;
+    if (!layer && el.closest(".page") && !el.closest(".page.active")) return false;
+    if (!layer && el.closest(".layer, .scrim")) return false;
     const r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0 && !el.disabled;
   });
@@ -452,13 +560,14 @@ function keepInView(el) {
 
 function move(dir) {
   const cur = document.activeElement;
-  if (cur && cur.dataset.adjust && (dir === "left" || dir === "right")) {
-    adjustSetting(cur.dataset.adjust, dir === "right" ? 1 : -1); return;
+  if (cur && (dir === "left" || dir === "right")) {
+    if (cur.dataset.adjust) { adjustSetting(cur.dataset.adjust, dir === "right" ? 1 : -1); return; }
+    if (cur.dataset.padjust) { adjustProfile(cur.dataset.padjust, dir === "right" ? 1 : -1); return; }
   }
   const els = scopeEls();
   if (!cur || !els.includes(cur)) { focusEl(defaultFocus()); return; }
   // Predictable vertical jumps on the main screen: shelf -> host chips -> tabs -> back down.
-  if (!$("#scrim.open")) {
+  if (!topLayer()) {
     if (dir === "up" && cur.closest(".shelf")) { focusEl($(".chip.sel") || $(".tab.active")); return; }
     if (dir === "up" && cur.classList.contains("chip")) { focusEl($(".tab.active")); return; }
     if (dir === "down" && cur.classList.contains("chip")) {
@@ -493,7 +602,8 @@ function move(dir) {
 }
 
 function defaultFocus() {
-  if ($("#scrim.open")) return $(".f", $("#modal"));
+  const layer = topLayer();
+  if (layer) return $(".f.primary", layer) || $(".f", layer);
   const page = $(".page.active");
   return $(".tile.f", page) || $(".f", page) || $(".tab.active");
 }
@@ -504,14 +614,17 @@ function activate() {
 }
 
 function back() {
+  if ($("#moment.open")) { closeMoment(); return; }
   if ($("#scrim.open")) { closeModal(); return; }
+  if ($("#onboard.open")) { Onb.back(); return; }
+  if ($("#offer.open") && document.activeElement?.closest("#offer")) { dismissOffer(); return; }
   const tab = $(".tab.active");
   if (document.activeElement === tab) return;
   focusEl(tab);
 }
 
 function cycleTab(delta) {
-  if ($("#scrim.open")) return;
+  if (topLayer()) return;
   const tabs = $$(".tab");
   const i = tabs.findIndex(t => t.classList.contains("active"));
   const next = tabs[(i + delta + tabs.length) % tabs.length];
@@ -525,22 +638,37 @@ function cycleTab(delta) {
 //   3. keyboard / TV remote
 // Every source reports press/release; repeat timing lives here only, so a
 // press fires exactly once and held directions repeat at the same speed.
-const REPEAT_DELAY = 220, REPEAT_RATE = 70;
+// While Lantern sleeps or shows the screensaver, the first press only wakes it.
+const REPEAT_DELAY = 220, REPEAT_RATE = 70, LONG_PRESS = 550;
 const DIRS = ["up", "down", "left", "right"];
 const held = new Map(); // "source:button" -> timer | true
+let aHold = null;       // pending A press on a game tile (tap = play, hold = game settings)
 
 function fire(k) {
   if ($("#launching.open")) return;
+  if ($("#moment.open") && (k === "a" || k === "b" || k === "start")) { closeMoment(); return; }
   if (DIRS.includes(k)) move(k);
   else if (k === "a") activate();
   else if (k === "b") back();
   else if (k === "lb") cycleTab(-1);
   else if (k === "rb") cycleTab(1);
-  else if (k === "start") openPower();
+  else if (k === "start") { if (!topLayer()) openPower(); }
+  else if (k === "select") { if ($("#offer.open")) acceptOffer(); }
+  else if (k === "y") { const t = document.activeElement; if (t?.dataset.app && !topLayer()) openProfileFor(t); }
+}
+function sleepingOrSaver() {
+  return S.power.state !== "awake" || Date.now() - S.wokeAt < 350;
 }
 function press(src, b) {
   const id = src + ":" + b;
   if (held.has(id)) return;
+  if (sleepingOrSaver()) { held.set(id, true); wakeFromUI(src); return; }  // swallowed
+  const el = document.activeElement;
+  if (b === "a" && el?.dataset.app && !topLayer()) {
+    held.set(id, true);
+    aHold = { el, fired: false, timer: setTimeout(() => { aHold.fired = true; openProfileFor(el); }, LONG_PRESS) };
+    return;
+  }
   fire(b);
   if (DIRS.includes(b)) {
     const rep = () => { fire(b); held.set(id, setTimeout(rep, REPEAT_RATE)); };
@@ -551,26 +679,44 @@ function release(src, b) {
   const id = src + ":" + b, t = held.get(id);
   if (t !== undefined && t !== true) clearTimeout(t);
   held.delete(id);
+  if (b === "a" && aHold) {
+    clearTimeout(aHold.timer);
+    const { el, fired } = aHold; aHold = null;
+    if (!fired && document.activeElement === el) el.click();
+  }
 }
 function releaseAll(src) {
   for (const id of [...held.keys()]) if (!src || id.startsWith(src + ":")) { const [s, b] = id.split(":"); release(s, b); }
 }
 addEventListener("blur", () => releaseAll());
 
+let lastActivityPost = 0;
+function reportActivity(kind) {
+  if (Date.now() - lastActivityPost < 15000) return;
+  lastActivityPost = Date.now();
+  api("/api/activity", { kind }).catch(() => {});
+}
+function wakeFromUI(src) {
+  lastActivityPost = Date.now();
+  api("/api/activity", { kind: src === "kb" ? "keyboard" : "controller" }).catch(() => {});
+}
+
 // --- keyboard / remote
-const KEYMAP = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
+const KEYMAP = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", Enter: "a", " ": "a" };
 addEventListener("keydown", e => {
+  if (sleepingOrSaver()) { e.preventDefault(); if (!e.repeat) wakeFromUI("kb"); return; }
+  reportActivity("keyboard");
   if (modalKeyboardHandler && modalKeyboardHandler(e)) { e.preventDefault(); return; }
-  const dir = KEYMAP[e.key];
-  if (dir) { e.preventDefault(); if (!e.repeat) press("kb", dir); return; }
+  const b = KEYMAP[e.key];
+  if (b) { e.preventDefault(); if (!e.repeat) press("kb", b); return; }
   if (e.repeat) return;
-  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(); }
-  else if (e.key === "Escape" || e.key === "Backspace" || e.key === "BrowserBack") { e.preventDefault(); back(); }
+  if (e.key === "Escape" || e.key === "Backspace" || e.key === "BrowserBack") { e.preventDefault(); back(); }
   else if (e.key === "PageUp" || e.key === "[") cycleTab(-1);
   else if (e.key === "PageDown" || e.key === "]") cycleTab(1);
-  else if (e.key === "ContextMenu" || e.key === "F1") openPower();
+  else if (e.key === "ContextMenu" || e.key === "F1") { if (!topLayer()) openPower(); }
+  else if (e.key === "y" || e.key === "Y") fire("y");
 });
-addEventListener("keyup", e => { const dir = KEYMAP[e.key]; if (dir) release("kb", dir); });
+addEventListener("keyup", e => { const b = KEYMAP[e.key]; if (b) release("kb", b); });
 
 // --- SSE: evdev bridge + live events from the API
 let sseUp = false;
@@ -581,14 +727,16 @@ function scheduleBTRefresh(ms = 250) { clearTimeout(btRefreshTimer); btRefreshTi
 function connectEvents() {
   const es = new EventSource("/api/events");
   const on = (name, fn) => es.addEventListener(name, e => { try { fn(JSON.parse(e.data)); } catch (err) { console.error(name, err); } });
-  on("hello", d => { sseUp = true; S.input = d.input; applyHosts(d.hosts); renderStatus(); });
+  on("hello", d => { sseUp = true; S.input = d.input; applyHosts(d.hosts); renderStatus(); renderHints(); });
   on("input", d => {
     if (!S.input.available) return;
     releaseAll("gp"); // the bridge owns controllers now
+    if (d.family && d.family !== S.input.family) { S.input.family = d.family; renderHints(); }
     d.down ? press("pad", d.b) : release("pad", d.b);
   });
   on("pads", d => {
     const before = new Map(S.input.pads.map(p => [p.mac + p.name, p]));
+    const fam = S.input.family;
     S.input = d;
     const now = new Map(d.pads.map(p => [p.mac + p.name, p]));
     // Bluetooth pads get their toast from the "bt" event; this covers USB.
@@ -596,6 +744,8 @@ function connectEvents() {
     for (const [k, p] of now) if (!before.has(k) && !p.bluetooth) toast(`${shortName(p.name)} connected`);
     if (!d.pads.length) releaseAll("pad");
     renderStatus();
+    if (fam !== d.family) renderHints();
+    Onb.inputChanged();
     if (S.page === "controllers") scheduleBTRefresh(100);
   });
   on("bt", d => {
@@ -604,8 +754,11 @@ function connectEvents() {
     scheduleBTRefresh(d.event === "found" ? 600 : 150);
   });
   on("btpair", d => { S.btPair = d; updateBTPairModal(); });
+  on("autopair", d => showMoment(d));
+  on("pairoffer", d => showOffer(d));
   on("hosts", d => applyHosts(d.hosts));
-  on("pair", d => { S.hostPairEvent = d; });
+  on("power", d => applyPower(d));
+  on("update", d => { S.update = d; renderStatus(); });
   es.onerror = () => { sseUp = false; releaseAll("pad"); };
 }
 
@@ -613,7 +766,7 @@ function connectEvents() {
 const gpWant = {};
 function pollPads() {
   const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
-  const want = { up: false, down: false, left: false, right: false, a: false, b: false, lb: false, rb: false, start: false };
+  const want = { up: false, down: false, left: false, right: false, a: false, b: false, lb: false, rb: false, start: false, select: false, y: false };
   if (!bridgeActive()) {
     for (const g of pads) {
       const btn = i => g.buttons[i] && g.buttons[i].pressed;
@@ -621,6 +774,7 @@ function pollPads() {
       want.up ||= btn(12) || ay < -0.55; want.down ||= btn(13) || ay > 0.55;
       want.left ||= btn(14) || ax < -0.55; want.right ||= btn(15) || ax > 0.55;
       want.a ||= btn(0); want.b ||= btn(1); want.lb ||= btn(4); want.rb ||= btn(5); want.start ||= btn(9);
+      want.select ||= btn(8); want.y ||= btn(3);
     }
   }
   for (const [k, down] of Object.entries(want)) {
@@ -631,7 +785,7 @@ function pollPads() {
   requestAnimationFrame(pollPads);
 }
 requestAnimationFrame(pollPads);
-addEventListener("gamepadconnected", () => renderStatus());
+addEventListener("gamepadconnected", () => { renderStatus(); Onb.inputChanged(); });
 addEventListener("gamepaddisconnected", () => renderStatus());
 
 // ============================================================ pages
@@ -649,29 +803,59 @@ $$(".tab").forEach(t => t.addEventListener("click", () => {
   setTimeout(() => focusEl($(".page.active .f") || t), 60);
 }));
 
+function setHTML(el, html) { if (el._h !== html) { el.innerHTML = html; el._h = html; } }
 function renderStatus() {
   const w = S.system.wired;
-  const net = `<span class="dot ${S.system.ip ? "ok" : "bad"}"></span><span>${S.system.ip ? (w ? "Ethernet" : "Wi-Fi") : "Offline"}</span>`;
-  if ($("#st-net")._h !== net) { $("#st-net").innerHTML = net; $("#st-net")._h = net; }
-  const gp = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean).length : 0;
-  const n = sseUp && S.input.available ? S.input.pads.length : Math.max(gp, S.bt.filter(d => d.controller && d.connected).length);
-  const pads = `<span class="dot ${n ? "ok" : ""}"></span><span>${n ? n + (n > 1 ? " controllers" : " controller") : "No controllers"}</span>`;
-  if ($("#st-pads")._h !== pads) { $("#st-pads").innerHTML = pads; $("#st-pads")._h = pads; }
+  setHTML($("#st-net"), `<span class="dot ${S.system.ip ? "ok" : "bad"}"></span><span>${S.system.ip ? (w ? "Ethernet" : "Wi-Fi") : "Offline"}</span>`);
+  // Each connected controller with its battery, where it reports one.
+  let pads = S.input.available && sseUp ? S.input.pads : [];
+  const gp = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+  if (!pads.length && gp.length) pads = gp.map(g => ({ name: g.id.replace(/\s*\(.*$/, ""), battery: null }));
+  let html;
+  if (!pads.length) html = `<span class="pill"><span class="dot"></span><span>No controller</span></span>`;
+  else if (pads.length > 2) html = `<span class="pill">${ICON.pad}<span>${pads.length} controllers</span></span>`;
+  else html = pads.map(p => {
+    const b = p.battery;
+    const bat = b ? `<span class="bat ${b.level <= 15 && !b.charging ? "low" : ""}">${b.charging ? "⚡" : ""}${b.level}%</span>` : "";
+    return `<span class="pill">${ICON.pad}<span>${esc(shortName(p.name))}</span>${bat}</span>`;
+  }).join("");
+  setHTML($("#st-pads"), html);
+  // Update badge + sleep timer countdown
+  let chips = "";
+  if (S.update.available) chips += `<span class="c amber">${ICON.down.replace("<svg", '<svg width="14" height="14"')}Update available</span>`;
+  const left = timerLeft();
+  if (left != null) chips += `<span class="c">${ICON.clock.replace("<svg", '<svg width="14" height="14"')}Sleep in ${fmtMinutes(left)}</span>`;
+  setHTML($("#chips"), chips);
+  $("#power-btn").classList.toggle("has-update", !!S.update.available);
 }
-setInterval(() => { const t = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); if ($("#clock").textContent !== t) $("#clock").textContent = t; }, 1000);
+function fmtMinutes(sec) { const m = Math.ceil(sec / 60); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60 ? (m % 60) + " min" : ""}`.trim() : `${m} min`; }
+setInterval(() => {
+  const t = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if ($("#clock").textContent !== t) $("#clock").textContent = t;
+  renderStatus(); // keeps the sleep-timer chip and battery fresh
+}, 15000);
+setTimeout(() => { $("#clock").textContent = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }); }, 0);
+
+function renderHints() {
+  setHTML($("#hint-row"), `
+    <span>${kbd("a")}<span class="lbl">Play</span></span>
+    <span>${kbd("y")}<span class="lbl">Game settings</span></span>
+    <span>${kbd("lb")} / ${kbd("rb")}<span class="lbl">Switch tabs</span></span>
+    <span>Hold ${kbd("start")} + ${kbd("select")} + ${kbd("lb")} + ${kbd("rb")}<span class="lbl">Leave a game</span></span>`);
+}
 
 // ---------- Play
 function renderPlay() {
   const body = $("#play-body");
   if (!S.system.moonlight) {
-    body.innerHTML = `<div class="empty"><h1>Moonlight isn't installed</h1><p class="lede">Re-run the Lantern installer to fix this.</p></div>`;
+    body.innerHTML = `<div class="empty"><h1>Moonlight is missing</h1><p class="lede">Run the Lantern installer again to fix it.</p></div>`;
     return;
   }
   if (!S.hosts.length) {
     body.innerHTML = `<div class="empty">
-      <div class="hero" style="height:auto;padding:0"><div class="kicker">Welcome</div><h1>Let's find your gaming PC.</h1></div>
-      <p class="lede">Install <b style="color:var(--text)">Sunshine</b> on the computer you want to stream from, then add it here. It takes about a minute.</p>
-      <div class="btns"><button class="btn primary f" id="go-add">${ICON.plus} Add a host</button>
+      <div class="hero" style="height:auto;padding:0"><div class="kicker">Get started</div><h1>Add your gaming PC</h1></div>
+      <p class="lede">Install <b>Sunshine</b> on the PC you want to play from, then add it here. It takes about a minute.</p>
+      <div class="btns"><button class="btn primary f" id="go-add">${ICON.plus} Add a PC</button>
       <button class="btn f" id="go-pads">${ICON.pad} Pair a controller</button></div></div>`;
     $("#go-add").onclick = () => { showPage("hosts"); setTimeout(() => focusEl($("#page-hosts .f")), 60); };
     $("#go-pads").onclick = () => { showPage("controllers"); setTimeout(() => focusEl($("#page-controllers .f")), 60); };
@@ -681,46 +865,55 @@ function renderPlay() {
   const chips = S.hosts.length > 1 ? `<div class="hostbar">${S.hosts.map(h =>
     `<button class="chip f ${h.address === host.address ? "sel" : ""}" data-host="${esc(h.address)}"><span class="dot ${h.online ? (h.paired === false ? "warn" : "ok") : ""}"></span>${esc(h.name)}</button>`).join("")}</div>` : "";
   const apps = S.apps[host.address];
+  const prof = S.profiles[host.address] || {};
   const usable = host.online && host.paired !== false;
+  const ts = host.address.startsWith("100.");
   let shelf;
   if (!host.checked) {
     shelf = `<p class="lede"><span class="spinner"></span>&nbsp; Looking for ${esc(host.name)}…</p>`;
   } else if (!host.online) {
-    shelf = `<div class="empty" style="margin-top:0"><p class="lede">${esc(host.name)} isn't answering. Make sure it's on and Sunshine is running${host.address.startsWith("100.") ? ", and that Tailscale is connected on both machines" : ""}.</p>
-      <div class="btns"><button class="btn f" id="retry">${ICON.restart} Try again</button></div></div>`;
+    shelf = `<div class="empty" style="margin-top:0"><p class="lede">Make sure it's on and Sunshine is running.${ts ? " Tailscale needs to be on, on both." : ""}</p>
+      ${ts ? `<p class="note" style="margin-top:.6rem">Wake-on-LAN only works when the PC is on the same home network as Lantern.</p>` : ""}
+      <div class="btns">${ts ? "" : `<button class="btn primary f" id="wake-pc">${ICON.wake} Wake PC</button>`}<button class="btn f" id="retry">${ICON.restart} Try again</button></div></div>`;
   } else if (host.paired === false) {
-    shelf = `<div class="empty" style="margin-top:0"><p class="lede">${esc(host.name)} is on, but it doesn't recognize this device. Pair them to see your games.</p>
+    shelf = `<div class="empty" style="margin-top:0"><p class="lede">${esc(host.name)} doesn't know this Pi yet. Pair them to see your games.</p>
       <div class="btns"><button class="btn primary f" id="repair">${ICON.key} Pair with ${esc(host.name)}</button></div></div>`;
   } else if (!apps) {
-    shelf = `<p class="lede"><span class="spinner"></span>&nbsp; Asking ${esc(host.name)} for its games…</p>`;
+    shelf = `<p class="lede"><span class="spinner"></span>&nbsp; Loading games from ${esc(host.name)}…</p>`;
   } else if (S.appsErr[host.address]) {
-    shelf = `<div class="empty" style="margin-top:0"><p class="lede">Couldn't load the game list: ${esc(S.appsErr[host.address])}</p>
+    shelf = `<div class="empty" style="margin-top:0"><p class="lede">Couldn't load your games: ${esc(S.appsErr[host.address])}</p>
       <div class="btns"><button class="btn f" id="retry">${ICON.restart} Try again</button></div></div>`;
   } else {
     shelf = `<div class="shelf-wrap"><div class="shelf">${apps.map(a =>
-      `<button class="tile f" data-app="${esc(a)}"><div class="art" style="${tileArt(a)}"></div><div class="glyph">${esc(glyph(a))}</div><div class="name">${esc(a)}</div></button>`).join("")}
+      `<button class="tile f" data-app="${esc(a)}"><div class="art" style="${tileArt(a)}"></div><div class="glyph">${esc(glyph(a))}</div>${prof[a] ? '<span class="badge">Custom</span>' : ""}<div class="name">${esc(a)}</div></button>`).join("")}
       <button class="tile special f" id="open-classic"><div>${ICON.moon.replace("<svg", '<svg style="width:2.4rem;height:2.4rem;margin-bottom:.8rem"')}<div class="name" style="position:static">Classic Moonlight</div></div></button></div></div>`;
   }
   const first = apps && apps[0];
+  const title = !host.checked || host.online ? (S.focusedApp && apps?.includes(S.focusedApp) ? S.focusedApp : first || host.name) : `Can't reach ${host.name}`;
   body.innerHTML = `${chips}
     <div class="hero"><div class="kicker"><span class="dot ${host.online ? (host.paired === false ? "warn" : "ok") : "bad"}"></span>${esc(host.name)}</div>
-      <h1 id="hero-title">${esc(S.focusedApp && apps?.includes(S.focusedApp) ? S.focusedApp : first || host.name)}</h1>
-      <div class="meta" id="hero-meta">${!host.checked ? "Checking…" : host.online ? (host.paired === false ? "Not paired" : streamSummary()) : "Offline"}</div></div>
+      <h1 id="hero-title">${esc(title)}</h1>
+      <div class="meta" id="hero-meta">${!host.checked ? "Connecting…" : host.online ? (host.paired === false ? "Not paired" : streamSummary(apps?.includes(S.focusedApp) ? S.focusedApp : first, host)) : "Offline"}</div></div>
     ${shelf}`;
-  $$(".chip", body).forEach(c => c.onclick = () => { S.activeHost = c.dataset.host; store.set("lantern.host", S.activeHost); renderPlay(); setTimeout(() => focusEl($(".tile.f") || $("#play-body .btn.f") || c), 50); });
+  $$(".chip", body).forEach(c => c.onclick = () => { selectHost(c.dataset.host); renderPlay(); setTimeout(() => focusEl($(".tile.f") || $("#play-body .btn.f") || c), 50); });
   $$(".tile[data-app]", body).forEach(t => {
-    t.onfocus = () => { S.focusedApp = t.dataset.app; $("#hero-title").textContent = t.dataset.app; };
+    t.onfocus = () => { S.focusedApp = t.dataset.app; $("#hero-title").textContent = t.dataset.app; $("#hero-meta").textContent = streamSummary(t.dataset.app, host); };
     t.onclick = () => launch(host, t.dataset.app);
   });
-  const oc = $("#open-classic"); if (oc) { oc.onclick = () => session("moonlight", "Opening classic Moonlight"); oc.onfocus = () => $("#hero-title").textContent = "Classic Moonlight"; }
+  const oc = $("#open-classic"); if (oc) { oc.onclick = () => session("moonlight", "Opening classic Moonlight"); oc.onfocus = () => { $("#hero-title").textContent = "Classic Moonlight"; $("#hero-meta").textContent = "Moonlight's own menus"; }; }
   const r = $("#retry"); if (r) r.onclick = async () => { delete S.apps[host.address]; delete S.appsErr[host.address]; await refreshState(); renderPlay(); if (host.online) loadApps(host); };
   const rp = $("#repair"); if (rp) rp.onclick = () => pairFlow(host.address, host.name);
+  const wk = $("#wake-pc"); if (wk) wk.onclick = () => wakePC(host);
   if (usable && !apps) loadApps(host);
+  if (usable && !S.profiles[host.address]) loadProfiles(host.address);
 }
-function streamSummary() {
-  const s = S.settings;
-  const res = { "1280x720": "720p", "1920x1080": "1080p", "2560x1440": "1440p", "3840x2160": "4K" }[s.resolution] || s.resolution;
-  return `${res} · ${s.fps} fps · ${s.bitrate} Mbps · ${s.codec}`;
+const RES_SHORT = { "1280x720": "720p", "1920x1080": "1080p", "2560x1440": "1440p", "3840x2160": "4K" };
+function effectiveSettings(app, host) {
+  return Object.assign({}, S.settings, (S.profiles[host?.address] || {})[app] || {});
+}
+function streamSummary(app, host) {
+  const s = effectiveSettings(app, host);
+  return `${RES_SHORT[s.resolution] || s.resolution} · ${s.fps} fps${s.hdr ? " · HDR" : ""}`;
 }
 const appsLoading = new Set();
 async function loadApps(host) {
@@ -729,11 +922,20 @@ async function loadApps(host) {
   try { const d = await api("/api/apps?address=" + encodeURIComponent(host.address)); S.apps[host.address] = d.apps; delete S.appsErr[host.address]; }
   catch (e) { S.apps[host.address] = []; S.appsErr[host.address] = e.message; }
   appsLoading.delete(host.address);
-  if (S.page === "play" && !$("#scrim.open")) { const had = document.activeElement?.classList.contains("tab"); renderPlay(); if (!had) setTimeout(() => focusEl(defaultFocus()), 30); }
+  if (S.page === "play" && !topLayer()) { const had = document.activeElement?.classList.contains("tab"); renderPlay(); if (!had) setTimeout(() => focusEl(defaultFocus()), 30); }
+}
+async function loadProfiles(address) {
+  try { S.profiles[address] = (await api("/api/profiles?address=" + encodeURIComponent(address))).profiles || {}; }
+  catch { S.profiles[address] = {}; }
+  if (S.page === "play" && !topLayer() && Object.keys(S.profiles[address]).length) {
+    $$(".tile[data-app]").forEach(t => {
+      if (S.profiles[address][t.dataset.app] && !$(".badge", t)) t.querySelector(".name").insertAdjacentHTML("beforebegin", '<span class="badge">Custom</span>');
+    });
+  }
 }
 async function launch(host, app) {
   $("#launch-title").textContent = app;
-  $("#launch-sub").innerHTML = `Streaming from ${esc(host.name)}. To come back here, hold <b style="color:var(--text)">Start + Select + L1 + R1</b>.`;
+  $("#launch-sub").innerHTML = `Starting on ${esc(host.name)}. To come back, hold ${esc(BTN("start"))} + ${esc(BTN("select"))} + ${esc(BTN("lb"))} + ${esc(BTN("rb"))}.`;
   $("#launching").classList.add("open");
   try { await api("/api/launch", { address: host.address, app }); }
   catch (e) { $("#launching").classList.remove("open"); toast(e.message, true); }
@@ -743,107 +945,203 @@ async function session(action, label) {
   try { await api("/api/session", { action }); }
   catch (e) { $("#launching").classList.remove("open"); toast(e.message, true); }
 }
+async function wakePC(host) {
+  try { const r = await api("/api/hosts/wake", { address: host.address }); toast(`${r.message}. ${host.name} can take a minute to start.`); }
+  catch (e) { toast(e.message, true); }
+}
 
-// ---------- Hosts
+// ---------- Per-game settings (long-press A or Y/Triangle on a tile)
+let profileCtx = null;
+const PROFILE_ROWS = [
+  { key: "resolution", label: "Resolution" },
+  { key: "fps", label: "Frame rate" },
+  { key: "bitrate", label: "Bitrate" },
+  { key: "hdr", label: "HDR" },
+];
+function fmtProfileValue(key, v) {
+  if (key === "resolution") return RES_SHORT[v] || v;
+  if (key === "fps") return `${v} fps`;
+  if (key === "bitrate") return `${v} Mbps`;
+  if (key === "hdr") return v ? "On" : "Off";
+  return String(v);
+}
+function profileOptions(key) {
+  const s = S.schema.find(x => x.key === key);
+  if (!s) return [];
+  if (s.type === "bool") return [false, true];
+  if (s.type === "range") { const o = []; for (let v = s.min; v <= s.max; v += s.step) o.push(v); return o; }
+  return s.options;
+}
+// What the Pi 5 can decode in hardware: HEVC up to 4K60. No AV1, and H.264 is software only.
+function decodeWarnings(s) {
+  const w = [];
+  const [x, y] = String(s.resolution).split("x").map(Number);
+  if (s.codec === "AV1") w.push("The Pi 5 can't decode AV1 in hardware, so games will stutter. Set Video codec to HEVC in Settings.");
+  if (x * y * Number(s.fps) > 3840 * 2160 * 60) w.push(`The Pi 5 can decode ${RES_SHORT[s.resolution] || s.resolution} in hardware only up to ${Math.floor(3840 * 2160 * 60 / (x * y) / 30) * 30} fps. Higher frame rates will stutter.`);
+  if (s.codec === "H.264" && x * y > 1920 * 1080) w.push("The Pi 5 decodes H.264 in software, which can't keep up above 1080p. Use HEVC.");
+  if (s.hdr && s.codec === "H.264") w.push("HDR needs HEVC. Set Video codec to HEVC in Settings.");
+  return w;
+}
+function openProfileFor(tile) {
+  const host = S.hosts.find(h => h.address === S.activeHost) || S.hosts[0];
+  if (!host) return;
+  profileCtx = { host, app: tile.dataset.app, values: Object.assign({}, (S.profiles[host.address] || {})[tile.dataset.app] || {}) };
+  openModal(`<h1>${esc(profileCtx.app)}</h1><p class="lede">Settings for this game only. Anything set to Default follows your main settings.</p>
+    <div class="list" style="margin-top:1.6rem" id="prof-rows">${PROFILE_ROWS.map(r =>
+      `<button class="row f" data-padjust="${r.key}"><span class="grow"><div class="t">${r.label}</div></span><span class="v" id="pv-${r.key}"></span></button>`).join("")}</div>
+    <div id="prof-warn"></div>
+    <div class="actions"><button class="btn primary f" id="prof-done">Done</button><button class="btn f" id="prof-reset">Use defaults for everything</button></div>`);
+  $$("#prof-rows .row").forEach(r => r.onclick = () => adjustProfile(r.dataset.padjust, 1));
+  $("#prof-done").onclick = closeModal; // closing saves
+  $("#prof-reset").onclick = () => { profileCtx.values = {}; paintProfile(); saveProfile(); };
+  paintProfile();
+}
+function paintProfile() {
+  if (!profileCtx) return;
+  for (const r of PROFILE_ROWS) {
+    const set = r.key in profileCtx.values;
+    const v = set ? profileCtx.values[r.key] : S.settings[r.key];
+    const el = $("#pv-" + r.key); if (!el) continue;
+    el.className = "v" + (set ? "" : " def");
+    el.innerHTML = `<span class="arr">‹</span>${esc(set ? fmtProfileValue(r.key, v) : `Default (${fmtProfileValue(r.key, v)})`)}<span class="arr">›</span>`;
+  }
+  const w = decodeWarnings(Object.assign({}, S.settings, profileCtx.values));
+  setHTML($("#prof-warn"), w.length ? `<div class="warnbox">${w.map(x => `<p>${esc(x)}</p>`).join("")}</div>` : "");
+}
+let profSaveTimer;
+function adjustProfile(key, delta) {
+  if (!profileCtx) return;
+  const opts = ["default", ...profileOptions(key)];
+  const cur = key in profileCtx.values ? profileCtx.values[key] : "default";
+  let i = opts.findIndex(o => String(o) === String(cur)); if (i < 0) i = 0;
+  const next = opts[(i + delta + opts.length) % opts.length];
+  if (next === "default") delete profileCtx.values[key]; else profileCtx.values[key] = next;
+  paintProfile();
+  clearTimeout(profSaveTimer); profSaveTimer = setTimeout(saveProfile, 500);
+}
+function saveProfile() { if (profileCtx) saveProfileNow(profileCtx); }
+
+// ---------- PCs
 function hostTag(h) {
   if (!h.checked) return `<span class="tag">Checking</span>`;
   if (!h.online) return `<span class="tag">Offline</span>`;
   if (h.paired === false) return `<span class="tag amber">Not paired</span>`;
-  return `<span class="tag ok">Online</span>`;
+  return `<span class="tag ok">Ready</span>`;
 }
 function renderHostList() {
   syncList($("#host-list"), S.hosts, h => h.address, h => `<span class="ico">${ICON.pc}</span>
-      <span class="grow"><div class="t">${esc(h.name)}</div><div class="s">${esc(h.address)}${h.address.startsWith("100.") ? " · via Tailscale" : ""}</div></span>
+      <span class="grow"><div class="t">${esc(h.name)}</div><div class="s">${esc(h.address)}${h.address.startsWith("100.") ? " · Tailscale" : ""}</div></span>
       ${hostTag(h)}`, h => hostMenu(h));
   renderDiscovered();
 }
-function renderDiscovered() {
-  const box = $("#discover-list"), note = $("#discover-note");
-  if (S.discovered === null) { syncList(box, [], x => x, () => "", () => {}); note.innerHTML = `<p class="note"><span class="spinner"></span>&nbsp; Looking…</p>`; return; }
+function discoveredRows(box, note, onPick) {
+  if (S.discovered === null) { syncList(box, [], x => x, () => "", () => {}); note.innerHTML = `<p class="note"><span class="spinner"></span>&nbsp; Looking for PCs…</p>`; return; }
   const known = new Set(S.hosts.flatMap(h => [h.address, h.uuid].filter(Boolean)));
   const fresh = S.discovered.filter(d => !known.has(d.address) && !(d.uuid && known.has(d.uuid)));
   syncList(box, fresh, d => d.address, d => `<span class="ico">${d.via === "tailscale" ? ICON.globe : ICON.net}</span>
-      <span class="grow"><div class="t">${esc(d.name)}</div><div class="s">${esc(d.address)} · ${d.via === "tailscale" ? "Tailscale" + (d.online ? "" : " (offline)") : "On this network"}</div></span>
-      <span class="tag amber">Add</span>`, d => pairFlow(d.address, d.name));
-  note.innerHTML = fresh.length ? "" : `<p class="note">Nothing new found. If your PC runs Sunshine on this network it should appear here. Otherwise, enter its address.</p>`;
+      <span class="grow"><div class="t">${esc(d.name)}</div><div class="s">${esc(d.address)} · ${d.via === "tailscale" ? "Tailscale" + (d.online ? "" : ", offline") : "On this network"}</div></span>
+      <span class="tag amber">Add</span>`, onPick);
+  note.innerHTML = fresh.length ? "" : `<p class="note">No other PCs found. If Sunshine is running on a PC on this network, it shows up here. Otherwise, type its address.</p>`;
 }
+function renderDiscovered() { discoveredRows($("#discover-list"), $("#discover-note"), d => pairFlow(d.address, d.name)); }
 let discovering = false;
-async function renderHosts() {
-  if (!$("#add-manual")) {
-    $("#host-extra").innerHTML = `<button class="row f" id="add-manual"><span class="ico">${ICON.key}</span><span class="grow"><div class="t">Enter an address</div><div class="s">IP address or hostname of your PC</div></span></button>`;
-    $("#add-manual").onclick = () => keyboard("Host address", "", v => v && pairFlow(v, v));
-  }
-  renderHostList();
+async function discoverNow() {
   if (discovering) return;
   discovering = true;
   try { S.discovered = (await api("/api/discover")).hosts; } catch { S.discovered = S.discovered || []; }
   discovering = false;
+}
+async function renderHosts() {
+  if (!$("#add-manual")) {
+    $("#host-extra").innerHTML = `<button class="row f" id="add-manual"><span class="ico">${ICON.key}</span><span class="grow"><div class="t">Type an address</div><div class="s">Your PC's IP address or name</div></span></button>`;
+    $("#add-manual").onclick = () => keyboard("PC address", "", v => v && pairFlow(v, v));
+  }
+  renderHostList();
+  await discoverNow();
   if (S.page === "hosts") renderDiscovered();
 }
 function hostMenu(h) {
   const needsPair = h.online && h.paired === false;
-  openModal(`<h1>${esc(h.name)}</h1><p class="lede">${esc(h.address)} · ${!h.online ? "Offline" : needsPair ? "Online, not paired" : "Online and paired"}</p><div class="actions">
-    ${needsPair ? `<button class="btn primary f" id="hm-repair">Pair</button>` : `<button class="btn primary f" id="hm-play">Show games</button><button class="btn f" id="hm-repair">Pair again</button>`}
+  const ts = h.address.startsWith("100.");
+  openModal(`<h1>${esc(h.name)}</h1><p class="lede">${esc(h.address)} · ${!h.online ? "Offline" : needsPair ? "Online, not paired yet" : "Online and ready"}</p>
+    ${!h.online && ts ? `<p class="note" style="margin-top:.8rem">Wake-on-LAN only works when the PC is on the same home network as Lantern.</p>` : ""}
+    <div class="actions">
+    ${!h.online && !ts ? `<button class="btn primary f" id="hm-wake">${ICON.wake} Wake PC</button>` : ""}
+    ${needsPair ? `<button class="btn primary f" id="hm-repair">Pair</button>` : h.online ? `<button class="btn primary f" id="hm-play">Show games</button><button class="btn f" id="hm-repair">Pair again</button>` : `<button class="btn f" id="hm-repair">Pair again</button>`}
     <button class="btn f" id="hm-remove">Remove</button>
     <button class="btn f" id="hm-close">Close</button></div>`);
   const play = $("#hm-play");
-  if (play) play.onclick = () => { closeModal(); S.activeHost = h.address; store.set("lantern.host", h.address); showPage("play"); setTimeout(() => focusEl(defaultFocus()), 80); };
+  if (play) play.onclick = () => { closeModal(); selectHost(h.address); showPage("play"); setTimeout(() => focusEl(defaultFocus()), 80); };
+  const wk = $("#hm-wake"); if (wk) wk.onclick = () => { closeModal(); wakePC(h); };
   $("#hm-repair").onclick = () => pairFlow(h.address, h.name);
   $("#hm-remove").onclick = async () => { await api("/api/hosts/remove", { address: h.address }); closeModal(); await refreshState(); renderHosts(); toast("Removed " + h.name); };
   $("#hm-close").onclick = closeModal;
 }
 function pairDone(address, name, msg) {
-  closeModal(); S.activeHost = address; store.set("lantern.host", address);
+  closeModal(); selectHost(address);
   delete S.apps[address]; delete S.appsErr[address];
   toast(msg || `Paired with ${name}`);
   refreshState().then(() => { showPage("play"); setTimeout(() => focusEl(defaultFocus()), 200); });
 }
+// The PIN steps, shared by the PCs page (in a modal) and the welcome screens.
+// ui: { show(html), status(text, bad), done(name, msg), failed() }
+async function runPairing(address, name, ui) {
+  let r;
+  try { r = await api("/api/hosts/pair", { address, name }); } catch (e) { ui.failedStart(e.message); return; }
+  if (r.already) { ui.done(r.name || name, `${r.name || name} is already paired`); return; }
+  name = r.name || name;
+  ui.show(`<h1>Enter this PIN on your PC</h1>
+    <p class="lede">On ${esc(name)}, open Sunshine (<b>https://localhost:47990</b>), go to <b>PIN</b>, and type:</p>
+    <div class="pin">${[...r.pin].map(d => `<span>${d}</span>`).join("")}</div>
+    <p class="note" id="pair-status"><span class="spinner"></span>&nbsp; Waiting for the PIN…</p>`, name);
+  while ($("#pair-status")) {
+    await sleep(800);
+    let st; try { st = await api("/api/pair"); } catch { continue; }
+    if (st.address !== address) break;
+    if (st.status === "paired") { ui.done(name); break; }
+    if (st.status === "failed") {
+      $("#pair-status").className = "note bad";
+      $("#pair-status").textContent = st.message || "Pairing didn't work. Check that Sunshine is running, then try again.";
+      ui.failed(name);
+      break;
+    }
+  }
+}
 async function pairFlow(address, name) {
   if (!S.system.pin_pairing) {
-    openModal(`<h1>Pair in classic Moonlight</h1><p class="lede">This Moonlight version can't pair from here. Open classic Moonlight, add ${esc(address)}, and come back. Your host will show up here afterwards.</p>
+    openModal(`<h1>Pair in classic Moonlight</h1><p class="lede">This version of Moonlight can't pair from Lantern. Open classic Moonlight, add ${esc(address)} there, then come back. It will show up here.</p>
       <div class="actions"><button class="btn primary f" id="pc-go">Open classic Moonlight</button><button class="btn f" id="pc-x">Cancel</button></div>`);
     $("#pc-go").onclick = () => { closeModal(); session("moonlight", "Opening classic Moonlight"); };
     $("#pc-x").onclick = closeModal; return;
   }
-  openModal(`<h1>Pair with ${esc(name)}</h1><p class="note"><span class="spinner"></span>&nbsp; Contacting ${esc(address)}…</p>
+  const cancel = () => { api("/api/hosts/pair/cancel", {}).catch(() => {}); closeModal(); };
+  openModal(`<h1>Connecting to ${esc(name)}…</h1><p class="note"><span class="spinner"></span>&nbsp; This takes a few seconds.</p>
     <div class="actions"><button class="btn f" id="pair-x">Cancel</button></div>`);
-  $("#pair-x").onclick = () => { api("/api/hosts/pair/cancel", {}).catch(() => {}); closeModal(); };
-  let r;
-  try { r = await api("/api/hosts/pair", { address, name }); } catch (e) { closeModal(); toast(e.message, true); return; }
-  if (!$("#scrim.open")) return;
-  if (r.already) { name = r.name || name; pairDone(address, name, `${name} is already paired`); return; }
-  name = r.name || name;
-  const pin = r.pin;
-  openModal(`<h1>Pair with ${esc(name)}</h1>
-    <p class="lede">On your PC, open Sunshine's web page (<b style="color:var(--text)">https://localhost:47990</b>), go to the <b style="color:var(--text)">PIN</b> tab, and enter:</p>
-    <div class="pin">${[...pin].map(d => `<span>${d}</span>`).join("")}</div>
-    <p class="note" id="pair-status"><span class="spinner"></span>&nbsp; Waiting for you to enter the PIN…</p>
-    <div class="actions" id="pair-actions"><button class="btn f" id="pair-x">Cancel</button></div>`);
-  $("#pair-x").onclick = () => { api("/api/hosts/pair/cancel", {}).catch(() => {}); closeModal(); };
-  while ($("#scrim.open") && $("#pair-status")) {
-    await sleep(800);
-    let st; try { st = await api("/api/pair"); } catch { continue; }
-    if (st.address !== address) break;
-    if (st.status === "paired") { pairDone(address, name); break; }
-    if (st.status === "failed") {
-      $("#pair-status").className = "note bad";
-      $("#pair-status").textContent = st.message || "Pairing failed. Check that Sunshine is running, then try again.";
+  $("#pair-x").onclick = cancel;
+  await runPairing(address, name, {
+    show(html) {
+      if (!$("#scrim.open")) return;
+      openModal(`${html}<div class="actions" id="pair-actions"><button class="btn f" id="pair-x">Cancel</button></div>`);
+      $("#pair-x").onclick = cancel;
+    },
+    done(n, msg) { pairDone(address, n, msg); },
+    failed(n) {
       $("#pair-actions").innerHTML = `<button class="btn primary f" id="pair-again">Try again</button><button class="btn f" id="pair-x">Close</button>`;
-      $("#pair-again").onclick = () => pairFlow(address, name);
+      $("#pair-again").onclick = () => pairFlow(address, n);
       $("#pair-x").onclick = closeModal;
       focusEl($("#pair-again"));
-      break;
-    }
-  }
+    },
+    failedStart(msg) { closeModal(); toast(msg, true); },
+  });
 }
 
 // ---------- Controllers
 function btSub(d) {
   if (d.connected) {
-    if (d.input === false) return "Connected, but not responding. Try pairing again";
+    if (d.input === false) return "Connected, but not responding. Choose Pair again.";
     return "Connected" + (d.battery != null ? ` · ${d.battery}% battery` : "");
   }
-  return d.paired ? "Paired · turn it on to connect" : "Ready to pair";
+  return d.paired ? "Paired. Turn it on to connect." : "Ready to pair";
 }
 function btTag(d) {
   if (d.connected && d.input === false) return `<span class="tag bad">Problem</span>`;
@@ -851,9 +1149,8 @@ function btTag(d) {
 }
 function paintBT() {
   const scan = $("#bt-scan");
-  const scanHtml = `<span class="ico">${S.scanning ? '<span class="spinner"></span>' : ICON.scan}</span>
-      <span class="grow"><div class="t">${S.scanning ? "Scanning…" : "Scan for controllers"}</div><div class="s">${S.scanning ? "Put your controller in pairing mode now" : "Finds controllers in pairing mode"}</div></span>`;
-  if (scan._h !== scanHtml) { scan.innerHTML = scanHtml; scan._h = scanHtml; }
+  setHTML(scan, `<span class="ico">${S.scanning ? '<span class="spinner"></span>' : ICON.scan}</span>
+      <span class="grow"><div class="t">${S.scanning ? "Scanning…" : "Scan"}</div><div class="s">${S.scanning ? "Put your controller in pairing mode now" : "Find controllers in pairing mode"}</div></span>`);
   const visible = S.bt.filter(d => d.paired || d.controller || S.scanning);
   syncList($("#bt-list"), visible, d => d.mac, d => `<span class="ico">${d.controller ? ICON.pad : ICON.bt}</span>
       <span class="grow"><div class="t">${esc(d.name)}</div><div class="s">${esc(btSub(d))}</div></span>${btTag(d)}`, d => btAction(d));
@@ -862,6 +1159,7 @@ function paintBT() {
 }
 let btPoll;
 async function refreshBT() {
+  if (asleep()) return;
   try { const d = await api("/api/bt"); S.bt = d.devices; S.scanning = d.scanning; S.btError = d.error && !/fallback/i.test(d.error) ? d.error : null; }
   catch (e) { /* keep the last list */ }
   if (S.page === "controllers") paintBT(); else renderStatus();
@@ -896,7 +1194,7 @@ function btAction(d) {
     refreshBT();
   });
 }
-const BT_STEPS = ["Removing the old pairing", "Looking for", "Pairing", "Trusting", "Connecting", "Checking the connection", "Waiting for the controller to respond"];
+const BT_STEPS = ["Removing the old pairing", "Looking for", "Pairing", "Remembering", "Connecting", "Checking the connection", "Waiting for the controller"];
 function updateBTPairModal() {
   const box = $("#btpair-progress"); if (!box) return;
   const j = S.btPair || {};
@@ -907,10 +1205,10 @@ function updateBTPairModal() {
     box.insertAdjacentHTML("beforeend", `<div class="p cur" data-s="${idx}"><i><span class="spinner"></span></i>${esc(j.step)}</div>`);
   }
   if (j.state === "paired") {
-    closeModal(); toast(`${shortName(j.name)} is paired`); refreshBT();
+    closeModal(); toast(`${shortName(j.name)} is ready`); refreshBT();
   } else if (j.state === "failed") {
     box.querySelectorAll(".p.cur").forEach(p => { p.className = "p"; p.querySelector("i").textContent = "✕"; });
-    $("#btpair-msg").className = "note bad"; $("#btpair-msg").textContent = j.message || "Pairing failed.";
+    $("#btpair-msg").className = "note bad"; $("#btpair-msg").textContent = j.message || "Pairing didn't work.";
     $("#btpair-actions").innerHTML = `<button class="btn primary f" id="btp-again">Try again</button><button class="btn f" id="btp-x">Close</button>`;
     $("#btp-again").onclick = () => btPairFlow({ mac: j.mac, name: j.name, paired: false });
     $("#btp-x").onclick = () => { closeModal(); refreshBT(); };
@@ -935,6 +1233,218 @@ async function btPairFlow(d) {
   }
 }
 
+// ---------- Automatic pairing: the full-screen moment, and the "wants to connect" card
+let momentTimer;
+function showMoment(d) {
+  if (Onb.handleAutopair(d)) return;
+  const m = $("#moment");
+  const name = esc(d.name || "Controller");
+  clearTimeout(momentTimer);
+  m.className = "layer open" + (d.state === "ready" ? " ready" : d.state === "failed" ? " failed" : "");
+  // Name the button the way this controller does (Cross on a DualSense).
+  const fam = /dualsense|dualshock|^wireless controller$/i.test(d.name || "") ? "ps" : (S.input.family || "xbox");
+  const aName = LABELS[fam].a;
+  let title, sub;
+  if (d.state === "found") { title = `${name} found`; sub = `<span class="spinner"></span>&nbsp; Connecting…`; }
+  else if (d.state === "connecting") { title = `${name} found`; sub = `<span class="spinner"></span>&nbsp; Connecting…`; }
+  else if (d.state === "ready") { title = "Ready"; sub = `${name} is connected. Press <b>${aName}</b> to continue.`; momentTimer = setTimeout(closeMoment, 20000); }
+  else { title = `Couldn't connect ${name}`; sub = `${esc(d.message || "Something went wrong.")}<br>Lantern is still listening.`; momentTimer = setTimeout(closeMoment, 9000); }
+  m.innerHTML = `<div><div class="big-pad">${ICON.pad}</div><h1>${title}</h1><p class="lede">${sub}</p>
+    ${d.state === "ready" || d.state === "failed" ? `<div class="actions" style="margin-top:2.4rem"><button class="btn primary f" id="moment-ok">${d.state === "ready" ? "Continue" : "OK"}</button></div>` : ""}</div>`;
+  const ok = $("#moment-ok"); if (ok) { ok.onclick = closeMoment; setTimeout(() => focusEl(ok), 30); }
+  refreshBT();
+}
+function closeMoment() {
+  clearTimeout(momentTimer);
+  $("#moment").className = "layer";
+  if (!topLayer()) focusEl(defaultFocus());
+}
+let offerData = null, offerTimer;
+function showOffer(d) {
+  if (Onb.handleOffer(d)) return;
+  if ($("#moment.open") || ($("#scrim.open") && $("#btpair-progress"))) return;
+  offerData = d;
+  const o = $("#offer");
+  o.innerHTML = `<div class="t">${ICON.pad}<span>${esc(d.name)} wants to connect. Pair?</span></div>
+    <div class="s">Press ${kbd("select")} to pair it.</div>
+    <button class="btn primary f" id="offer-yes">Pair</button><button class="btn f" id="offer-no">Not now</button>`;
+  o.classList.add("open");
+  $("#offer-yes").onclick = acceptOffer;
+  $("#offer-no").onclick = dismissOffer;
+  clearTimeout(offerTimer); offerTimer = setTimeout(() => { if (offerData === d) hideOffer(); }, 30000);
+}
+function hideOffer() {
+  const had = document.activeElement?.closest("#offer");
+  $("#offer").classList.remove("open"); offerData = null;
+  if (had) focusEl(defaultFocus());
+}
+function acceptOffer() { const d = offerData; hideOffer(); if (d) btPairFlow({ mac: d.mac, name: d.name, paired: false }); }
+function dismissOffer() { const d = offerData; hideOffer(); if (d) api("/api/bt/offer/dismiss", { mac: d.mac }).catch(() => {}); }
+
+// ---------- First-run welcome: controller -> PC -> PIN. Every step can be skipped.
+const PAD_ART = {
+  // Simple outlines; the buttons to hold glow amber.
+  dualsense: `<svg viewBox="0 0 200 120"><path d="M50 18h100c22 0 36 18 40 44l6 30c3 18-14 28-28 18l-22-16H54l-22 16c-14 10-31 0-28-18l6-30c4-26 18-44 40-44z" fill="#1e1a25" stroke="#5f5867" stroke-width="2"/>
+    <rect x="72" y="26" width="56" height="30" rx="6" fill="#15121a" stroke="#5f5867"/>
+    <circle cx="44" cy="54" r="10" fill="none" stroke="#5f5867" stroke-width="2"/><circle cx="156" cy="54" r="10" fill="none" stroke="#5f5867" stroke-width="2"/>
+    <circle cx="74" cy="82" r="9" fill="#15121a" stroke="#5f5867"/><circle cx="126" cy="82" r="9" fill="#15121a" stroke="#5f5867"/>
+    <rect class="glow-btn" x="61" y="27" width="7" height="12" rx="3"/><circle class="glow-btn" cx="100" cy="76" r="6"/></svg>`,
+  xbox: `<svg viewBox="0 0 200 120"><path d="M48 22h104c20 0 34 16 38 40l6 30c3 16-12 26-26 17l-24-15H54l-24 15c-14 9-29-1-26-17l6-30c4-24 18-40 38-40z" fill="#1e1a25" stroke="#5f5867" stroke-width="2"/>
+    <rect x="92" y="10" width="16" height="6" rx="2" fill="#5f5867"/><rect class="glow-btn" x="64" y="12" width="16" height="6" rx="2"/>
+    <circle class="glow-btn" cx="100" cy="40" r="9"/>
+    <circle cx="58" cy="52" r="10" fill="none" stroke="#5f5867" stroke-width="2"/><circle cx="128" cy="78" r="10" fill="none" stroke="#5f5867" stroke-width="2"/>
+    <g fill="#5f5867"><circle cx="150" cy="44" r="4"/><circle cx="142" cy="52" r="4"/><circle cx="158" cy="52" r="4"/><circle cx="150" cy="60" r="4"/></g></svg>`,
+  switchpro: `<svg viewBox="0 0 200 120"><path d="M50 22h100c20 0 34 16 38 40l6 30c3 16-12 26-26 17l-24-15H56l-24 15c-14 9-29-1-26-17l6-30c4-24 18-40 38-40z" fill="#1e1a25" stroke="#5f5867" stroke-width="2"/>
+    <rect x="90" y="12" width="20" height="7" rx="2" fill="#5f5867"/><rect class="glow-btn" x="114" y="12" width="12" height="7" rx="2"/>
+    <circle cx="60" cy="52" r="10" fill="none" stroke="#5f5867" stroke-width="2"/><circle cx="128" cy="78" r="10" fill="none" stroke="#5f5867" stroke-width="2"/>
+    <g fill="#5f5867"><circle cx="150" cy="44" r="4"/><circle cx="142" cy="52" r="4"/><circle cx="158" cy="52" r="4"/><circle cx="150" cy="60" r="4"/></g></svg>`,
+  eightbitdo: `<svg viewBox="0 0 200 120"><rect x="16" y="28" width="168" height="66" rx="33" fill="#1e1a25" stroke="#5f5867" stroke-width="2"/>
+    <path d="M50 52h8v-8h8v8h8v8h-8v8h-8v-8h-8z" fill="#5f5867"/>
+    <g fill="#5f5867"><circle cx="146" cy="50" r="5"/><circle cx="136" cy="60" r="5"/><circle cx="156" cy="60" r="5"/><circle cx="146" cy="70" r="5"/></g>
+    <rect x="86" y="66" width="10" height="5" rx="2" fill="#5f5867"/><rect x="104" y="66" width="10" height="5" rx="2" fill="#5f5867"/>
+    <rect class="glow-btn" x="128" y="24" width="14" height="6" rx="2"/></svg>`,
+};
+const Onb = {
+  open: false, step: 0, host: null, completed: false, found: null,
+  start() {
+    this.open = true; this.found = null;
+    $("#onboard").classList.add("open");
+    this.go(1);
+  },
+  finish(how) {
+    this.open = false;
+    $("#onboard").className = "layer";
+    $("#onboard").innerHTML = "";
+    api("/api/onboarding", { action: how }).catch(() => {});
+    refreshState().then(() => { showPage("play"); setTimeout(() => focusEl(defaultFocus()), 100); });
+  },
+  back() { if (this.step > 1) this.go(this.step - 1); },
+  frame(stepNo, body) {
+    $("#onboard").innerHTML = `<div class="ob-head"><div class="mark"><i></i>lantern</div><span>Step ${stepNo} of 3</span>
+      <div class="ob-steps">${[1, 2, 3].map(i => `<i class="${i <= stepNo ? "on" : ""}"></i>`).join("")}</div></div><div class="ob-body">${body}</div>`;
+  },
+  go(n) {
+    this.step = n;
+    if (n === 1) this.stepController();
+    else if (n === 2) this.stepPC();
+    else this.stepPin();
+  },
+  // Step 1
+  connectedPad() {
+    if (S.input.pads.length) return shortName(S.input.pads[0].name);
+    const gp = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
+    return gp.length ? "Your controller" : null;
+  },
+  stepController() {
+    const kb = S.input.keyboards.length > 0;
+    this.frame(1, `<h1>Pair a controller</h1>
+      <p class="lede">Put your controller in pairing mode. ${kb ? "When it shows up below, choose Pair." : "Lantern finds it and connects it on its own."} A controller plugged in with a USB cable works right away.</p>
+      <div class="pads4">
+        <div class="padcard">${PAD_ART.dualsense}<div class="n">DualSense (PS5)</div><div class="h">Hold <b>PS</b> and <b>Create</b> until the light bar flashes quickly.</div></div>
+        <div class="padcard">${PAD_ART.xbox}<div class="n">Xbox</div><div class="h">Turn it on, then hold the <b>pair</b> button on top until the Xbox button flashes quickly.</div></div>
+        <div class="padcard">${PAD_ART.switchpro}<div class="n">Switch Pro</div><div class="h">Hold the <b>sync</b> button on top until the lights sweep.</div></div>
+        <div class="padcard">${PAD_ART.eightbitdo}<div class="n">8BitDo</div><div class="h">Hold the <b>pair</b> button for 3 seconds until the light flashes quickly.</div></div>
+      </div>
+      <div class="ob-status" id="ob-status"><span class="spinner"></span> Listening for controllers…</div>
+      <div class="ob-actions" id="ob-actions"><button class="btn f" id="ob-skip">Skip this step</button></div>`);
+    $("#ob-skip").onclick = () => this.go(2);
+    setTimeout(() => focusEl($("#ob-skip")), 30);
+    this.inputChanged();
+  },
+  inputChanged() {
+    if (!this.open || this.step !== 1) return;
+    const pad = this.connectedPad();
+    if (!pad || this.advancing) return;
+    this.advancing = true;
+    const st = $("#ob-status");
+    st.className = "ob-status ok"; st.innerHTML = `✓ ${esc(pad)} is connected.`;
+    setTimeout(() => { this.advancing = false; if (this.open && this.step === 1) this.go(2); }, 1600);
+  },
+  handleAutopair(d) {
+    if (!this.open || this.step !== 1) return false;
+    const st = $("#ob-status"); if (!st) return true;
+    if (d.state === "found" || d.state === "connecting") { st.className = "ob-status"; st.innerHTML = `<span class="spinner"></span> ${esc(d.name)} found. Connecting…`; }
+    else if (d.state === "failed") { st.className = "ob-status"; st.innerHTML = `<span style="color:var(--bad)">Couldn't connect ${esc(shortName(d.name))}.</span>&nbsp;${esc(d.message || "")} Still listening.`; }
+    else if (d.state === "ready") { st.className = "ob-status ok"; st.innerHTML = `✓ ${esc(shortName(d.name))} is connected.`; setTimeout(() => { if (this.open && this.step === 1) this.go(2); }, 1600); }
+    return true;
+  },
+  handleOffer(d) {
+    if (!this.open || this.step !== 1) return false;
+    $("#ob-actions").innerHTML = `<button class="btn primary f" id="ob-pair">${ICON.pad} Pair ${esc(d.name)}</button><button class="btn f" id="ob-skip">Skip this step</button>`;
+    $("#ob-pair").onclick = () => { btPairFlow({ mac: d.mac, name: d.name, paired: false }); };
+    $("#ob-skip").onclick = () => this.go(2);
+    focusEl($("#ob-pair"));
+    return true;
+  },
+  // Step 2
+  async stepPC() {
+    this.frame(2, `<h1>Choose your gaming PC</h1>
+      <p class="lede">Pick the PC you want to play from. It needs <b>Sunshine</b> running (free, from app.lizardbyte.dev/Sunshine).</p>
+      <div class="ob-list"><div class="list" id="ob-pcs"></div><div id="ob-pcs-note"></div><div class="list" id="ob-pcs-extra" style="margin-top:.7rem"></div></div>
+      <div class="ob-actions"><button class="btn f" id="ob-skip">Skip this step</button></div>`);
+    $("#ob-skip").onclick = () => this.go(3);
+    $("#ob-pcs-extra").innerHTML = `<button class="row f" id="ob-manual"><span class="ico">${ICON.key}</span><span class="grow"><div class="t">Type an address</div><div class="s">Your PC's IP address or name</div></span></button>`;
+    $("#ob-manual").onclick = () => keyboard("PC address", "", v => { if (v) { this.host = { address: v, name: v }; this.go(3); } });
+    const pick = d => { this.host = { address: d.address, name: d.name }; this.go(3); };
+    const paint = () => {
+      if (!$("#ob-pcs")) return;
+      // PCs already added (e.g. when running setup again) come first.
+      const added = S.hosts.map(h => ({ address: h.address, name: h.name, added: true }));
+      if (S.discovered === null && !added.length) { $("#ob-pcs-note").innerHTML = `<p class="note"><span class="spinner"></span>&nbsp; Looking for PCs…</p>`; return; }
+      const known = new Set(S.hosts.flatMap(h => [h.address, h.uuid].filter(Boolean)));
+      const found = (S.discovered || []).filter(d => !known.has(d.address) && !(d.uuid && known.has(d.uuid)));
+      syncList($("#ob-pcs"), [...added, ...found], d => d.address, d => `<span class="ico">${d.via === "tailscale" ? ICON.globe : ICON.pc}</span>
+        <span class="grow"><div class="t">${esc(d.name)}</div><div class="s">${esc(d.address)}${d.added ? " · Added" : d.via === "tailscale" ? " · Tailscale" : " · On this network"}</div></span>
+        <span class="tag amber">Choose</span>`, pick);
+      $("#ob-pcs-note").innerHTML = added.length || found.length ? "" : `<p class="note">No PCs found yet. Make sure Sunshine is running on your PC, or type its address.</p>`;
+      if (!scopeEls().some(e => e === document.activeElement)) focusEl($("#ob-pcs .row") || $("#ob-manual"));
+    };
+    paint();
+    setTimeout(() => focusEl($("#ob-pcs .row") || $("#ob-manual")), 30);
+    await discoverNow();
+    paint();
+  },
+  // Step 3
+  stepPin() {
+    if (!this.host) {
+      this.frame(3, `<h1>Enter this PIN on your PC</h1><p class="lede">Choose a PC first, then Lantern shows a PIN to type into Sunshine.</p>
+        <div class="ob-actions"><button class="btn primary f" id="ob-backpc">Choose a PC</button><button class="btn f" id="ob-skip">Skip and finish</button></div>`);
+      $("#ob-backpc").onclick = () => this.go(2);
+      $("#ob-skip").onclick = () => this.finish("skipped");
+      setTimeout(() => focusEl($("#ob-backpc")), 30);
+      return;
+    }
+    const { address, name } = this.host;
+    this.frame(3, `<h1>Connecting to ${esc(name)}…</h1><p class="note"><span class="spinner"></span>&nbsp; This takes a few seconds.</p>
+      <div class="ob-actions"><button class="btn f" id="ob-skip">Skip and finish</button></div>`);
+    const skip = () => { api("/api/hosts/pair/cancel", {}).catch(() => {}); this.finish("skipped"); };
+    $("#ob-skip").onclick = skip;
+    setTimeout(() => focusEl($("#ob-skip")), 30);
+    runPairing(address, name, {
+      show: html => {
+        if (!this.open || this.step !== 3) return;
+        this.frame(3, `${html}<div class="ob-actions" id="ob-pin-actions"><button class="btn f" id="ob-skip">Skip and finish</button></div>`);
+        $("#ob-skip").onclick = skip;
+        setTimeout(() => focusEl($("#ob-skip")), 30);
+      },
+      done: (n, msg) => { selectHost(address); toast(msg || `Paired with ${n}`); this.finish("done"); },
+      failed: n => {
+        $("#ob-pin-actions").innerHTML = `<button class="btn primary f" id="ob-again">Try again</button><button class="btn f" id="ob-skip">Skip and finish</button>`;
+        $("#ob-again").onclick = () => this.go(3);
+        $("#ob-skip").onclick = skip;
+        focusEl($("#ob-again"));
+      },
+      failedStart: msg => {
+        this.frame(3, `<h1>Couldn't reach ${esc(name)}</h1><p class="lede">${esc(msg)}</p>
+          <div class="ob-actions"><button class="btn primary f" id="ob-backpc">Choose another PC</button><button class="btn f" id="ob-skip">Skip and finish</button></div>`);
+        $("#ob-backpc").onclick = () => this.go(2);
+        $("#ob-skip").onclick = () => this.finish("skipped");
+        setTimeout(() => focusEl($("#ob-backpc")), 30);
+      },
+    });
+  },
+};
+
 // ---------- Network
 let tsTimer;
 async function renderNetwork() {
@@ -942,10 +1452,10 @@ async function renderNetwork() {
   const s = S.system;
   $("#net-list").innerHTML = `
     <div class="row"><span class="ico">${ICON.net}</span><span class="grow"><div class="t">${s.wired ? "Ethernet" : s.ip ? "Wi-Fi" : "Not connected"}</div>
-      <div class="s">${s.ip ? "Local address " + esc(s.ip) : "Plug in an Ethernet cable"}</div></span><span class="tag ${s.wired ? "ok" : "amber"}">${s.wired ? "Best" : s.ip ? "OK" : "Off"}</span></div>
-    <div class="row"><span class="ico">${ICON.pc}</span><span class="grow"><div class="t">${esc(s.hostname || "lantern")}</div><div class="s">This device's name on your network</div></span></div>
-    ${s.wired ? (s.wifi ? `<p class="note" style="margin-top:1rem">Wi-Fi is also on. The Pi's Wi-Fi and Bluetooth share one radio, so with Ethernet plugged in, turning Wi-Fi off can make wireless controllers steadier.</p>` : "")
-      : `<p class="note" style="margin-top:1rem">Wi-Fi works, but Ethernet removes most stutter and input lag. If you can run a cable, do.</p>`}`;
+      <div class="s">${s.ip ? "Address " + esc(s.ip) : "Plug in a network cable"}</div></span><span class="tag ${s.wired ? "ok" : "amber"}">${s.wired ? "Best" : s.ip ? "OK" : "Off"}</span></div>
+    <div class="row"><span class="ico">${ICON.pc}</span><span class="grow"><div class="t">${esc(s.hostname || "lantern")}</div><div class="s">This Pi's name on your network</div></span></div>
+    ${s.wired ? (s.wifi ? `<p class="note" style="margin-top:1rem">Wi-Fi is also on. The Pi's Wi-Fi and Bluetooth share one radio, so with a network cable plugged in, turning Wi-Fi off can make wireless controllers steadier.</p>` : "")
+      : `<p class="note" style="margin-top:1rem">Wi-Fi works, but a network cable removes most stutter and lag. If you can run a cable, do.</p>`}`;
   let ts; try { ts = await api("/api/tailscale"); } catch { ts = { installed: false }; }
   if (S.page !== "network") return;
   S.ts = ts;
@@ -953,20 +1463,20 @@ async function renderNetwork() {
   const keep = document.activeElement?.id;
   let html;
   if (!ts.installed) {
-    html = `<div class="panel"><p class="note">Tailscale isn't installed. Re-run the installer with Tailscale turned on.</p></div>`;
+    html = `<div class="panel"><p class="note">Tailscale isn't installed. Run the Lantern installer again to add it.</p></div>`;
   } else if (ts.state === "Running") {
     html = `<div class="list">
       <div class="row"><span class="ico">${ICON.globe}</span><span class="grow"><div class="t">Connected</div><div class="s">${esc(ts.name)} · ${esc(ts.ip)}</div></span><span class="tag ok">On</span></div>
       ${ts.peers.filter(p => p.ip).slice(0, 6).map(p => `<div class="row"><span class="ico">${ICON.pc}</span><span class="grow"><div class="t">${esc(p.name)}</div><div class="s">${esc(p.ip)} · ${esc(p.os)}</div></span><span class="tag ${p.online ? "ok" : ""}">${p.online ? "Online" : "Offline"}</span></div>`).join("")}
       <button class="row f" id="ts-out"><span class="ico">${ICON.off}</span><span class="grow"><div class="t">Sign out of Tailscale</div></span></button></div>
-      <p class="note" style="margin-top:1rem">Your PCs on Tailscale appear in <b>Hosts → Found nearby</b>. Lower the bitrate to 15-20 Mbps when playing away from home.</p>`;
+      <p class="note" style="margin-top:1rem">Your PCs on Tailscale show up under <b>PCs → Found nearby</b>. When you're away from home, set the bitrate to 15–20 Mbps.</p>`;
   } else if (ts.login_url) {
     html = `<div class="panel" style="display:flex;gap:2rem;align-items:center"><div class="qr">${ts.qr || ""}</div>
       <div><div class="t" style="font-size:1.5rem;font-weight:300;margin-bottom:.8rem">Scan with your phone to sign in</div>
-      <p class="note">Or visit<br><b style="word-break:break-all">${esc(ts.login_url)}</b></p>
+      <p class="note">Or go to<br><b style="word-break:break-all">${esc(ts.login_url)}</b></p>
       <p class="note" style="margin-top:1rem"><span class="spinner"></span>&nbsp; Waiting…</p></div></div>`;
   } else {
-    html = `<div class="panel"><p class="note">Sign in with the same Tailscale account your gaming PC uses. Then you can play from any network.</p>
+    html = `<div class="panel"><p class="note">Sign in with the same Tailscale account as your gaming PC. Then you can play from anywhere.</p>
       <div style="margin-top:1.4rem"><button class="btn primary f" id="ts-in">${ICON.globe} Sign in to Tailscale</button></div></div>`;
   }
   if (b._h !== html) {
@@ -975,34 +1485,54 @@ async function renderNetwork() {
     const inn = $("#ts-in"); if (inn) inn.onclick = async () => { toast("Getting a sign-in link…"); try { await api("/api/tailscale/login", {}); } catch (e) { toast(e.message, true); } renderNetwork(); };
     if (keep && $("#" + keep)) focusEl($("#" + keep));
   }
-  tsTimer = setTimeout(() => { if (S.page === "network") renderNetwork(); }, ts.state === "Running" ? 10000 : 3000);
+  tsTimer = setTimeout(() => { if (S.page === "network" && !asleep()) renderNetwork(); }, ts.state === "Running" ? 10000 : 3000);
 }
 
 // ---------- Settings
 function fmtSetting(s, v) {
   if (s.type === "bool") return `<span class="toggle ${v ? "on" : ""}"></span>`;
-  if (s.key === "resolution") v = { "1280x720": "720p", "1920x1080": "1080p", "2560x1440": "1440p", "3840x2160": "4K" }[v] || v;
-  if (s.key === "codec" && v === "auto") v = "Automatic";
-  if (s.type === "range") return `<span class="arr">‹</span>${v}<span class="arr">›</span>`;
+  if (s.key === "resolution") v = RES_SHORT[v] || v;
+  else if (s.key === "codec" && v === "auto") v = "Automatic";
+  else if (s.unit) v = v === "off" ? "Off" : `${v} ${s.unit}`;
+  else if (typeof v === "string") v = v.charAt(0).toUpperCase() + v.slice(1);
   return `<span class="arr">‹</span>${esc(v)}<span class="arr">›</span>`;
+}
+function cecSummary() {
+  const c = S.cec || {};
+  if (!S.settings.cec) return "Off";
+  if (!c.available) return "Not available";
+  if (c.adapter == null) return c.error || "No TV found";
+  const port = c.hdmi_port === 0 ? "HDMI 0" : `HDMI ${c.hdmi_port}`;
+  return c.error ? `${port}: ${c.error}` : `TV found on ${port}${c.tv_power ? (c.tv_power === "on" ? " · TV is on" : " · TV is in standby") : ""}`;
 }
 function renderSettings() {
   let html = "", group = "";
   for (const s of S.schema) {
     if (s.group !== group) { group = s.group; html += `<h2 class="group-label">${esc(group)}</h2><div class="list">`; }
     html += `<button class="row f" data-key="${s.key}" ${s.type !== "bool" ? `data-adjust="${s.key}"` : ""}><span class="grow"><div class="t">${esc(s.label)}</div></span><span class="v">${fmtSetting(s, S.settings[s.key])}</span></button>`;
+    if (s.key === "cec") html += `<button class="row f" id="set-cec"><span class="ico">${ICON.tv}</span><span class="grow"><div class="t">TV connection</div><div class="s" id="cec-status">${esc(cecSummary())}</div></span></button>`;
     const nxt = S.schema[S.schema.indexOf(s) + 1];
     if (!nxt || nxt.group !== group) html += `</div>`;
   }
-  html += `<h2 class="group-label">Everything else</h2><div class="list">
+  html += `<h2 class="group-label">More</h2><div class="list">
+    <button class="row f" id="set-onboard"><span class="ico">${ICON.restart}</span><span class="grow"><div class="t">Set up again</div><div class="s">Pair a controller and a PC, step by step</div></span></button>
     <button class="row f" id="set-classic"><span class="ico">${ICON.moon}</span><span class="grow"><div class="t">Open classic Moonlight</div><div class="s">Every Moonlight option, in Moonlight's own menus</div></span></button></div><div style="height:30vh"></div>`;
   $("#settings-list").innerHTML = html;
   $$("#settings-list [data-key]").forEach(r => {
     r.onfocus = () => explain(r.dataset.key);
     r.onclick = () => { const s = S.schema.find(x => x.key === r.dataset.key); adjustSetting(s.key, 1); };
   });
-  $("#set-classic").onfocus = () => { $("#settings-explain").innerHTML = `<div class="big">Classic Moonlight</div><p class="note">Opens the standard Moonlight interface with all of its settings. Settings you change there apply when you launch from classic Moonlight. Lantern's settings here apply when you launch from Lantern. Quit Moonlight to come back.</p>`; };
+  const big = (t, p) => { $("#settings-explain").innerHTML = `<div class="big">${t}</div><p class="note">${p}</p>`; };
+  $("#set-classic").onfocus = () => big("Classic Moonlight", "Opens Moonlight's own menus, with every option. Changes there only apply to games you start from classic Moonlight. Quit Moonlight to come back.");
   $("#set-classic").onclick = () => session("moonlight", "Opening classic Moonlight");
+  $("#set-onboard").onfocus = () => big("Set up again", "Walks you through pairing a controller and a PC, like the first time you turned Lantern on. Your current controllers and PCs stay.");
+  $("#set-onboard").onclick = () => { api("/api/onboarding", { action: "reset" }).catch(() => {}); Onb.start(); };
+  $("#set-cec").onfocus = () => big("TV connection", `${esc(cecSummary())}.<br><br>HDMI-CEC lets Lantern turn your TV on and off and switch it to Lantern. If it doesn't work, check that CEC is turned on in your TV's settings (it often has a brand name, like Anynet+, Bravia Sync or SimpLink). Press ${esc(BTN("a"))} to check again.`);
+  $("#set-cec").onclick = async () => {
+    $("#cec-status").textContent = "Checking…";
+    try { S.cec = await api("/api/cec?refresh=1"); } catch {}
+    $("#cec-status").textContent = cecSummary(); $("#set-cec").onfocus();
+  };
   explain(S.schema[0]?.key);
 }
 function explain(key) {
@@ -1010,9 +1540,11 @@ function explain(key) {
   const v = S.settings[key];
   let extra = "";
   if (s.type === "range") extra = `<div class="meter"><i style="width:${((v - s.min) / (s.max - s.min)) * 100}%"></i></div>`;
+  const warns = ["resolution", "fps", "codec", "hdr"].includes(key) ? decodeWarnings(S.settings) : [];
   $("#settings-explain").innerHTML = `<h2>${esc(s.group)}</h2><div class="big">${esc(s.label)}</div>${extra}
     <p class="note" style="margin-top:1rem">${esc(s.hint || "")}</p>
-    <p class="note" style="margin-top:1.4rem;color:var(--faint)">${s.type === "bool" ? "Press A to toggle." : "Press left or right to change."}</p>`;
+    ${warns.length ? `<div class="warnbox">${warns.map(x => `<p>${esc(x)}</p>`).join("")}</div>` : ""}
+    <p class="note" style="margin-top:1.4rem;color:var(--faint)">${s.type === "bool" ? `Press ${esc(BTN("a"))} to turn it on or off.` : "Press left or right to change it."}</p>`;
 }
 let saveTimer;
 function adjustSetting(key, delta) {
@@ -1024,6 +1556,7 @@ function adjustSetting(key, delta) {
   S.settings[key] = v;
   const row = $(`#settings-list [data-key="${key}"] .v`); if (row) row.innerHTML = fmtSetting(s, v);
   explain(key);
+  if (key === "cec" && $("#cec-status")) $("#cec-status").textContent = cecSummary();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => api("/api/settings", S.settings).catch(e => toast(e.message, true)), 400);
 }
@@ -1038,27 +1571,59 @@ function openModal(html) {
   setTimeout(() => focusEl($(".f", $("#modal"))), 30);
 }
 function closeModal() {
+  if (profileCtx) { const ctx = profileCtx; profileCtx = null; saveProfileNow(ctx); }
   $("#scrim").classList.remove("open");
   $("#modal").innerHTML = "";
   modalKeyboardHandler = null;
   if (modalReturn && document.contains(modalReturn)) focusEl(modalReturn); else focusEl(defaultFocus());
+  if (S.page === "play" && !topLayer()) refreshTileBadges();
+}
+function saveProfileNow(ctx) {
+  clearTimeout(profSaveTimer);
+  api("/api/profile", { address: ctx.host.address, app: ctx.app, values: ctx.values }).then(r => {
+    S.profiles[ctx.host.address] = S.profiles[ctx.host.address] || {};
+    if (Object.keys(r.profile).length) S.profiles[ctx.host.address][ctx.app] = r.profile; else delete S.profiles[ctx.host.address][ctx.app];
+    refreshTileBadges();
+  }).catch(e => toast(e.message, true));
+}
+function refreshTileBadges() {
+  const host = S.hosts.find(h => h.address === S.activeHost) || S.hosts[0]; if (!host) return;
+  const prof = S.profiles[host.address] || {};
+  $$(".tile[data-app]").forEach(t => {
+    const b = $(".badge", t), want = !!prof[t.dataset.app];
+    if (want && !b) t.querySelector(".name").insertAdjacentHTML("beforebegin", '<span class="badge">Custom</span>');
+    if (!want && b) b.remove();
+  });
+  const f = document.activeElement;
+  if (f?.dataset.app) $("#hero-meta").textContent = streamSummary(f.dataset.app, host);
 }
 
-function shortSha(c) { return c ? String(c).slice(0, 7) : ""; }
+function timerLeft() {
+  if (!S.power.timerDeadline) return null;
+  return Math.max(0, (S.power.timerDeadline - Date.now()) / 1000);
+}
 async function openPower() {
-  if ($("#scrim.open")) return;
+  if (topLayer()) return;
   const d = S.system.desktop;
   const cur = `Lantern ${esc(S.system.version || "")}${S.system.commit ? ` (${esc(S.system.commit)})` : ""}`;
-  openModal(`<h1>Power</h1><p class="lede">Leave Lantern or turn things off.</p><div class="list" style="margin-top:1.6rem">
-    <button class="row f" data-p="moonlight"><span class="ico">${ICON.moon}</span><span class="grow"><div class="t">Classic Moonlight</div><div class="s">Moonlight's standard interface</div></span></button>
-    ${d ? `<button class="row f" data-p="desktop"><span class="ico">${ICON.desk}</span><span class="grow"><div class="t">Switch to desktop</div><div class="s">The full Raspberry Pi desktop. Use "Return to Lantern" there to come back.</div></span></button>` : ""}
+  const left = timerLeft();
+  openModal(`<h1>Power</h1><div class="list" style="margin-top:1.6rem">
+    <button class="row f" data-p="sleep"><span class="ico">${ICON.zz}</span><span class="grow"><div class="t">Sleep</div><div class="s">Turns the TV off. Press any button to wake it.</div></span></button>
+    <button class="row f" id="pw-timer"><span class="ico">${ICON.clock}</span><span class="grow"><div class="t">Sleep timer</div><div class="s">${left != null ? `Sleeping in ${fmtMinutes(left)}` : "Off"}</div></span></button>
+    <button class="row f" data-p="moonlight"><span class="ico">${ICON.moon}</span><span class="grow"><div class="t">Classic Moonlight</div><div class="s">Moonlight's own menus</div></span></button>
+    ${d ? `<button class="row f" data-p="desktop"><span class="ico">${ICON.desk}</span><span class="grow"><div class="t">Switch to desktop</div><div class="s">The full Raspberry Pi desktop. Choose Return to Lantern there to come back.</div></span></button>` : ""}
     <button class="row f" data-p="shell"><span class="ico">${ICON.term}</span><span class="grow"><div class="t">Exit to terminal</div><div class="s">Type <b>lantern</b> to come back</div></span></button>
-    <button class="row f" id="pw-update"><span class="ico">${ICON.down}</span><span class="grow"><div class="t">Update Lantern</div><div class="s" id="pw-update-s">${cur} · checking for updates…</div></span><span id="pw-update-tag"></span></button>
+    <button class="row f" id="pw-update"><span class="ico">${ICON.down}</span><span class="grow"><div class="t">Update Lantern</div><div class="s" id="pw-update-s">${cur} · checking for updates…</div></span><span id="pw-update-tag">${S.update.available ? '<span class="tag amber">Update available</span>' : ""}</span></button>
     <button class="row f" data-p="reboot"><span class="ico">${ICON.restart}</span><span class="grow"><div class="t">Restart</div></span></button>
-    <button class="row f" data-p="poweroff"><span class="ico">${ICON.off}</span><span class="grow"><div class="t">Shut down</div></span></button></div>`);
-  const labels = { moonlight: "Opening classic Moonlight", desktop: "Switching to desktop", shell: "Exiting to terminal", reboot: "Restarting", poweroff: "Shutting down" };
-  $$("#modal [data-p]").forEach(b => b.onclick = () => { closeModal(); session(b.dataset.p, labels[b.dataset.p]); });
+    <button class="row f" data-p="poweroff"><span class="ico">${ICON.off}</span><span class="grow"><div class="t">Shut down (controller can't wake it)</div><div class="s">To turn it back on, unplug the Pi and plug it in again</div></span></button></div>`);
+  const labels = { moonlight: "Opening classic Moonlight", desktop: "Switching to desktop", shell: "Going to the terminal", reboot: "Restarting", poweroff: "Shutting down" };
+  $$("#modal [data-p]").forEach(b => b.onclick = async () => {
+    closeModal();
+    if (b.dataset.p === "sleep") { try { await api("/api/power", { action: "sleep" }); } catch (e) { toast(e.message, true); } return; }
+    session(b.dataset.p, labels[b.dataset.p]);
+  });
   $("#pw-update").onclick = () => updateFlow();
+  $("#pw-timer").onclick = () => timerFlow();
   try {
     const u = await api("/api/update");
     const s = $("#pw-update-s"); if (!s) return;
@@ -1066,14 +1631,28 @@ async function openPower() {
     if (u.latest?.error && !u.latest.commit) { s.textContent = `${installed} · couldn't check (${u.latest.error})`; return; }
     if (u.available) {
       s.innerHTML = `${installed} → ${esc(u.latest.version || "")} (${esc(shortSha(u.latest.commit))})`;
-      $("#pw-update-tag").innerHTML = `<span class="tag amber">New</span>`;
-    } else s.innerHTML = `${installed} · up to date`;
+      $("#pw-update-tag").innerHTML = `<span class="tag amber">Update available</span>`;
+    } else { s.innerHTML = `${installed} · up to date`; $("#pw-update-tag").innerHTML = ""; }
   } catch { const s = $("#pw-update-s"); if (s) s.textContent = `${cur} · couldn't check for updates`; }
 }
 $("#power-btn").onclick = openPower;
+function shortSha(c) { return c ? String(c).slice(0, 7) : ""; }
+
+function timerFlow() {
+  const left = timerLeft();
+  const opts = [0, 30, 60, 90, 120];
+  openModal(`<h1>Sleep timer</h1><p class="lede">Lantern goes to sleep and turns the TV off when the time is up. If you're in a game, the stream ends first${S.settings.quit_after ? " and the game closes on your PC" : ". The game keeps running on your PC"}.</p>
+    <div class="list" style="margin-top:1.6rem">${opts.map(m => `<button class="row f" data-m="${m}"><span class="grow"><div class="t">${m ? (m < 60 ? `${m} minutes` : m === 60 ? "1 hour" : `${m / 60} hours`.replace(".5", "½")) : "Off"}</div></span>${(m === 0 && left == null) || (S.power.timer_minutes === m && left != null) ? '<span class="tag ok">On</span>' : ""}</button>`).join("")}</div>`);
+  $$("#modal [data-m]").forEach(b => b.onclick = async () => {
+    const m = Number(b.dataset.m);
+    try { applyPower(await api("/api/sleeptimer", { minutes: m })); toast(m ? `Lantern will sleep in ${fmtMinutes(m * 60)}` : "Sleep timer off"); }
+    catch (e) { toast(e.message, true); }
+    closeModal();
+  });
+}
 
 async function updateFlow() {
-  openModal(`<h1>Update Lantern</h1><p class="lede">Downloads the latest version from GitHub and restarts the launcher. Your hosts, pairings and settings stay.</p>
+  openModal(`<h1>Update Lantern</h1><p class="lede">Downloads the newest version and restarts Lantern. Your PCs, controllers and settings stay as they are.</p>
     <div class="progress" id="upd-progress"></div><p class="note" id="upd-msg"></p>
     <div class="actions" id="upd-actions"><button class="btn f" id="upd-x">Cancel</button></div>`);
   $("#upd-x").onclick = closeModal;
@@ -1095,7 +1674,7 @@ async function updateFlow() {
     }
     if (u.state === "failed") {
       store.set("lantern.updating", null);
-      $("#upd-msg").className = "note bad"; $("#upd-msg").textContent = "Update failed: " + (u.message || "see `lantern logs`");
+      $("#upd-msg").className = "note bad"; $("#upd-msg").textContent = "The update didn't work. " + (u.message || "Type lantern logs in a terminal to see why.");
       $("#upd-actions").innerHTML = `<button class="btn f" id="upd-x">Close</button>`; $("#upd-x").onclick = closeModal; focusEl($("#upd-x"));
       return;
     }
@@ -1103,11 +1682,11 @@ async function updateFlow() {
   }
 }
 
-// On-screen keyboard for typing a host address with a controller.
+// On-screen keyboard for typing a PC's address with a controller.
 function keyboard(title, initial, done) {
   let val = initial;
   const rows = ["1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm.:_"];
-  openModal(`<h1>${esc(title)}</h1><p class="lede">For example 192.168.1.40, or gaming-pc.local</p>
+  openModal(`<h1>${esc(title)}</h1><p class="lede">For example 192.168.1.40 or gaming-pc.local</p>
     <div class="field" id="kb-field"></div>
     <div class="keys">${rows.join("").split("").map(c => `<button class="key f" data-c="${c}">${c}</button>`).join("")}
       <button class="key wide f" data-c="back">Delete</button><button class="key wide f" data-c="clear">Clear</button>
@@ -1132,14 +1711,99 @@ function keyboard(title, initial, done) {
   };
 }
 
+// ============================================================ screensaver + sleep
+// Soft light drifting on a tiny 320x180 canvas, scaled up by CSS: the
+// upscale does the blurring for free, and drawing 320x180 is nearly no work.
+// Each blob moves on sums of sines with unrelated frequencies, so the picture
+// never settles into a repeating pattern (nothing can burn in).
+const Saver = {
+  on: false, raf: 0, last: 0, t0: performance.now(), timers: [],
+  blobs: [
+    { c: [245, 183, 92], r: .42, f: [.0211, .0157, .0093, .0131], p: [0, 1.3, 2.1, .4] },
+    { c: [226, 109, 61], r: .38, f: [.0137, .0189, .0071, .0113], p: [2.2, .2, 1.1, 3] },
+    { c: [91, 58, 140], r: .55, f: [.0097, .0121, .0163, .0059], p: [4.1, 2.7, .3, 1.9] },
+    { c: [62, 34, 104], r: .5, f: [.0173, .0083, .0109, .0147], p: [1.4, 3.6, 2.5, .8] },
+    { c: [255, 140, 70], r: .3, f: [.0251, .0199, .0139, .0181], p: [3.3, 4.4, 1.7, 2.2] },
+  ],
+  start() {
+    if (this.on) return;
+    this.on = true;
+    closeMoment(); hideOffer();
+    const app = $("#app"), sv = $("#saver");
+    app.classList.add("saver-out");                      // 1. blur + dim the launcher (3 s)
+    this.timers.push(setTimeout(() => {                  // 2. cross-fade the light in over it
+      if (!this.on) return;
+      sv.classList.add("show"); this.loop(performance.now());
+      requestAnimationFrame(() => sv.classList.add("on"));
+    }, 1800));
+    this.timers.push(setTimeout(() => { if (this.on) app.classList.add("saver-hidden"); }, 4600)); // 3. stop painting the launcher
+  },
+  stop() {
+    if (!this.on) return;
+    this.on = false;
+    this.timers.forEach(clearTimeout); this.timers = [];
+    cancelAnimationFrame(this.raf);
+    const sv = $("#saver");
+    sv.classList.remove("on", "show");
+    $("#app").classList.remove("saver-out", "saver-hidden");
+  },
+  loop(now) {
+    if (!this.on) return;
+    this.raf = requestAnimationFrame(t => this.loop(t));
+    if (now - this.last < 33) return; // ~30 fps is plenty for something this slow
+    this.last = now;
+    const ctx = $("#saver-canvas").getContext("2d");
+    const W = 320, H = 180, t = (now - this.t0) / 1000;
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = "#07050a"; ctx.fillRect(0, 0, W, H);
+    ctx.globalCompositeOperation = "lighter";
+    for (const b of this.blobs) {
+      const x = W * (.5 + .42 * Math.sin(t * b.f[0] + b.p[0]) * Math.cos(t * b.f[2] + b.p[2]));
+      const y = H * (.5 + .4 * Math.sin(t * b.f[1] + b.p[1]) * Math.cos(t * b.f[3] + b.p[3]));
+      const r = W * b.r * (.85 + .15 * Math.sin(t * b.f[3] * 1.7 + b.p[0]));
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      const [R, G, B] = b.c;
+      g.addColorStop(0, `rgba(${R},${G},${B},.55)`); g.addColorStop(.5, `rgba(${R},${G},${B},.22)`); g.addColorStop(1, `rgba(${R},${G},${B},0)`);
+      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    }
+  },
+};
+let sleepMsgTimer;
+function applyPower(p) {
+  const prev = S.power.state;
+  S.power = Object.assign({}, S.power, p);
+  S.power.timerDeadline = p.timer_left != null ? Date.now() + p.timer_left * 1000 : null;
+  if (p.state !== prev) {
+    if (p.state === "awake") S.wokeAt = Date.now();
+    releaseAll();
+  }
+  if (p.state === "screensaver") Saver.start(); else Saver.stop();
+  const sl = $("#sleep");
+  if (p.state === "asleep") {
+    if (!sl.classList.contains("open")) {
+      closeMoment(); hideOffer();
+      sl.classList.add("open");
+      // The message drifts once a minute, in case the TV didn't turn off.
+      const place = () => { const m = $("#sleep .msg"); m.style.left = (5 + Math.random() * 60) + "vw"; m.style.top = (10 + Math.random() * 75) + "vh"; };
+      place(); clearInterval(sleepMsgTimer); sleepMsgTimer = setInterval(place, 60000);
+    }
+  } else if (sl.classList.contains("open")) {
+    sl.classList.remove("open"); clearInterval(sleepMsgTimer);
+    refreshState(); refreshBT();
+  }
+  renderStatus();
+}
+
 // ============================================================ boot
 (async () => {
-  await refreshState();
+  renderHints();
+  const d = await refreshState();
   showPage("play");
   setTimeout(() => focusEl(defaultFocus()), 100);
   connectEvents();
-  setInterval(refreshState, 10000);
+  setInterval(() => { if (!asleep()) refreshState(); }, 10000);
   refreshBT();
+  if (d && d.first_run) Onb.start();
   const upd = Number(store.get("lantern.updating") || 0);
   if (upd) {
     store.set("lantern.updating", null);
