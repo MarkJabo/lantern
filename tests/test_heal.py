@@ -4,12 +4,13 @@ Run: python3 -m unittest discover tests
 """
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
-from lantern_bt import HEAL_BACKOFF, SETTLE_S, controllers_settling, heal_wait  # noqa: E402
+from lantern_bt import HEAL_BACKOFF, SETTLE_S, controllers_settling, heal_wait, hid_device_exists  # noqa: E402
 
 
 class Settling(unittest.TestCase):
@@ -36,6 +37,18 @@ class Backoff(unittest.TestCase):
     def test_gives_up(self):
         self.assertIsNone(heal_wait(len(HEAL_BACKOFF) + 1))
         self.assertIsNone(heal_wait(99))
+
+
+class HidDevice(unittest.TestCase):
+    def test_found_by_bluetooth_address(self):
+        root = tempfile.mkdtemp()
+        d = Path(root, "bus/hid/devices/0005_054C_0CE6.0001")
+        d.mkdir(parents=True)
+        (d / "uevent").write_text("DRIVER=playstation
+HID_UNIQ=aa:bb:cc:00:11:22
+")
+        self.assertTrue(hid_device_exists("AA:BB:CC:00:11:22", root))
+        self.assertFalse(hid_device_exists("AA:BB:CC:00:11:23", root))  # its input channel never opened
 
 
 if __name__ == "__main__":

@@ -1260,6 +1260,7 @@ async function pairFlow(address, name) {
 // ---------- Controllers
 function btSub(d) {
   if (d.connected) {
+    if (d.needs_repair) return "Its pairing is incomplete. Choose it, then Forget, and pair it again.";
     if (d.input === false) return "Connected, but not responding yet. Lantern is restarting it; choose it if this stays.";
     return "Connected" + (d.battery != null ? ` · ${d.battery}% battery` : "");
   }
@@ -1335,7 +1336,7 @@ function btAction(d) {
     refreshBT();
   });
 }
-const BT_STEPS = ["Restarting the controller", "Looking for", "Removing the old pairing", "Pairing", "Remembering", "Connecting", "Checking the connection", "Waiting for the controller"];
+const BT_STEPS = ["Restarting the controller", "Looking for", "Removing the old pairing", "Finding", "Pairing", "Remembering", "Connecting", "Checking the connection", "Waiting for the controller"];
 const PAIR_STUCK_MS = 25000;  // every step on the Pi gives up within 20 s; this is the safety net
 function pairStuckMessage(j) {
   return `Pairing stopped responding${j.step ? ` at “${j.step}”` : ""}. Turn the controller off (hold the PS or Xbox button), then choose Try again.`;

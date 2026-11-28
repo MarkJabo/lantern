@@ -94,6 +94,22 @@ def controllers_settling(connected, now):
     return any(now - since < SETTLE_S or not has_pad for since, has_pad in connected)
 
 
+def hid_device_exists(mac, sys_root="/sys"):
+    """True if the kernel has a HID device for this Bluetooth address (with or
+    without a driver). If it has none, the input channel never opened, and
+    restarting drivers can't help."""
+    from pathlib import Path
+    want = mac.lower()
+    for d in Path(sys_root, "bus/hid/devices").glob("*"):
+        try:
+            for line in (d / "uevent").read_text().splitlines():
+                if line.startswith("HID_UNIQ=") and line.split("=", 1)[1].strip().lower() == want:
+                    return True
+        except OSError:
+            continue
+    return False
+
+
 class PairError(Exception):
     """A pairing failure with the real reason and one clear next step."""
 
@@ -286,6 +302,7 @@ class BlueZ:
         self.heal_lock = threading.Lock()
         self.connected_at = {}      # mac -> when this controller connected
         self.pad_missing = {}       # mac -> since when it's been connected without a gamepad device
+        self.needs_repair = set()   # macs whose input channel never opens (BlueZ lacks their HID record)
         self.confirming = {}        # mac -> when we last extended a scan to confirm it
         self.radio_hint = None      # () -> advice about radio interference, or None
         self.settling_logged = False
@@ -551,7 +568,8 @@ class BlueZ:
             out.append({"mac": mac, "name": name, "paired": bool(d.get("Paired") or d.get("Bonded")),
                         "trusted": bool(d.get("Trusted")), "connected": bool(d.get("Connected")),
                         "controller": ctl, "battery": int(bat["Percentage"]) if "Percentage" in bat else None,
-                        "input": self.input.has_pad(mac) if (self.input and self.input.available and ctl) else None})
+                        "input": self.input.has_pad(mac) if (self.input and self.input.available and ctl) else None,
+                        "needs_repair": mac in self.needs_repair})
         out.sort(key=lambda d: (not d["connected"], not d["paired"], not d["controller"], d["name"].lower()))
         return out
 
@@ -769,6 +787,7 @@ class BlueZ:
             return True  # (paused: a game has the controllers; Moonlight sees them directly)
         if self._wait(lambda: self.input.has_pad(mac), wait):
             self.heal_tries.pop(mac, None)
+            self.needs_repair.discard(mac)
             return True
         if not self._dev(mac).get("Connected"):
             return False
@@ -790,6 +809,16 @@ class BlueZ:
                 self.user_scan_until = 0
                 self.stop_scan()  # the driver's start-up requests need the radio
                 time.sleep(1)
+            if not hid_device_exists(mac):
+                # Connected, but its input channel never opened. Seen when BlueZ
+                # has the bond but never got the controller's HID record (it
+                # refuses the connection: "Could not parse HID SDP record").
+                # Only pairing it from scratch fixes that.
+                self.log(f"bluetooth: {mac} {reason}, and its input channel never opened "
+                         f"(BlueZ has no HID record for it); it needs to be forgotten and paired again")
+                self.needs_repair.add(mac)
+                self.heal_next[mac] = time.time() + 600
+                return False
             self.log(f"bluetooth: {mac} {reason}; restarting its driver "
                      f"(attempt {tries} of {len(HEAL_BACKOFF) + 1})")
             try:
@@ -802,6 +831,7 @@ class BlueZ:
             if ok:
                 self.log(f"bluetooth: {mac} is working now")
                 self.heal_tries.pop(mac, None)
+                self.needs_repair.discard(mac)
             elif nxt is None:
                 self.log(f"bluetooth: {mac} still has no gamepad device; not retrying until it reconnects")
             else:
@@ -844,7 +874,8 @@ class BlueZ:
             ctl = is_controller(name, dev.get("Icon"), dev.get("Class"), dev.get("Appearance"))
             have_input = bool(self.input and self.input.available)
             # 0. Connected but doing nothing: restart its driver before touching the pairing.
-            if dev.get("Connected") and (dev.get("Paired") or dev.get("Bonded")) and ctl and have_input:
+            if dev.get("Connected") and (dev.get("Paired") or dev.get("Bonded")) and ctl and have_input \
+                    and mac not in self.needs_repair:
                 if self.input.has_pad(mac):
                     job.state, job.step, job.message = "paired", "Done", f"{name} is already connected and working"
                     return
@@ -867,16 +898,21 @@ class BlueZ:
                 except Exception:
                     pass
                 self._wait(lambda: not self._dev(mac), 5)
-                # BlueZ forgets the device entirely; a fresh inquiry finds it again
-                # within a second or two (an ongoing one can take a full cycle).
+                # Pair it the way Forget-then-pair does, which works reliably:
+                # let BlueZ finish forgetting it, then wait for a genuinely new
+                # sighting. Pairing the instant it reappeared left BlueZ without
+                # the controller's HID record (its service query went unanswered).
                 self.stop_scan()
-                time.sleep(0.3)
+                time.sleep(2)
+                removed_at = time.time()
                 self.start_scan(30)
-                if not self._wait(lambda: bool(self._dev(mac)), STEP_LIMIT):
+                self._step(job, f"Finding {name} again")
+                if not self._wait(lambda: bool(self._dev(mac)) and self._seen_since(mac, removed_at), STEP_LIMIT):
                     raise PairError(f"{name} left pairing mode.", again)
+                self.needs_repair.discard(mac)
             # Inquiry scanning interferes with paging; stop it before pairing.
             self.stop_scan()
-            time.sleep(0.5)
+            time.sleep(1)
             # 3. Pair. The agent says yes only for this device.
             self._step(job, "Pairing")
             self.pairing_path = path
@@ -911,7 +947,7 @@ class BlueZ:
                                     "Press the PS / Xbox button to turn it on.")
             # 6. Verify the way bluetoothctl info would: Paired, Trusted, Connected.
             self._step(job, "Checking the connection")
-            ok = self._wait(lambda: all(self._dev(mac).get(k) for k in ("Paired", "Trusted", "Connected")), 8)
+            ok = self._wait(lambda: all(self._dev(mac).get(k) for k in ("Paired", "Trusted", "Connected")), 12)
             d = self._dev(mac)
             if not ok:
                 missing = [k for k in ("Paired", "Trusted", "Connected") if not d.get(k)]
@@ -984,7 +1020,8 @@ class BluetoothCtl:
             out.append({"mac": mac, "name": name.strip(), "paired": "Paired: yes" in info,
                         "trusted": "Trusted: yes" in info, "connected": "Connected: yes" in info,
                         "controller": ctl, "battery": int(bat.group(1)) if bat else None,
-                        "input": self.input.has_pad(mac) if (self.input and self.input.available and ctl) else None})
+                        "input": self.input.has_pad(mac) if (self.input and self.input.available and ctl) else None,
+                        "needs_repair": mac in self.needs_repair})
         out.sort(key=lambda d: (not d["connected"], not d["paired"], not d["controller"], d["name"].lower()))
         return out
 
