@@ -30,6 +30,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,6 +39,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lantern_events import hub  # noqa: E402
+import lantern_art  # noqa: E402
 import lantern_bt  # noqa: E402
 import lantern_cec  # noqa: E402
 import lantern_input  # noqa: E402
@@ -56,6 +58,8 @@ SETTINGS_FILE = CONF_DIR / "settings.json"
 PROFILES_FILE = CONF_DIR / "profiles.json"      # per-game stream overrides
 STATE_FILE = CONF_DIR / "state.json"            # onboarding progress, selected host
 UPDATE_TRIED_FILE = STATE_DIR / "update-tried.json"
+SECRETS_FILE = CONF_DIR / "secrets.json"         # API keys, readable only by this user
+ART_DIR = Path(os.environ.get("LANTERN_CACHE", HOME / ".cache/lantern")) / "art"
 INTENT_KIND = STATE_DIR / "intent.kind"
 INTENT_ARGV = STATE_DIR / "intent.argv"
 MOONLIGHT = os.environ.get("LANTERN_MOONLIGHT", "moonlight-qt")
@@ -127,12 +131,16 @@ SETTINGS_SCHEMA = [
      "hint": "Fades the home screen into soft, slowly moving light when nobody's using it. Never during a game."},
     {"group": "Screen and power", "key": "sleep_after", "label": "Sleep when idle", "type": "choice",
      "options": ["off", "10", "20", "30", "60"], "default": "20", "unit": "min",
-     "hint": "Turns the TV off and dims Lantern when nobody's used it for a while. Never during a game. Press any button to wake it."},
+     "hint": "Turns the TV off only if Lantern turned it on and nobody has touched the TV since. Otherwise it just shows the screensaver."},
     {"group": "Screen and power", "key": "cec", "label": "Control the TV (HDMI-CEC)", "type": "bool", "default": True,
      "hint": "Turns the TV on and switches to Lantern when you pick up a controller, and turns it off when Lantern sleeps."},
     {"group": "Screen and power", "key": "standby_all", "label": "Turn off all HDMI devices on sleep", "type": "bool",
      "default": True,
      "hint": "When Lantern sleeps, a soundbar or receiver on the TV turns off too, and comes back on when Lantern wakes. Turn this off to only switch off the TV."},
+    {"group": "Home screen", "key": "art", "label": "Download game art", "type": "bool", "default": True,
+     "hint": "Shows real covers: from your PC first, then Steam, then SteamGridDB if you add a key. Art is saved on the Pi."},
+    {"group": "Home screen", "key": "reduce_motion", "label": "Reduce motion", "type": "bool", "default": False,
+     "hint": "Stops the background glow and the moving patterns on game tiles."},
     {"group": "Updates", "key": "auto_update", "label": "Automatic updates", "type": "bool", "default": True,
      "hint": "Installs Lantern updates while it's asleep. Never while you're using it."},
 ]
@@ -168,6 +176,22 @@ def clean_setting(s, v):
     if s["type"] == "choice":
         return (str(v) in s["options"]), str(v)
     return False, None
+
+
+def load_secret(name):
+    return read_json(SECRETS_FILE, {}).get(name) or None
+
+
+def save_secret(name, value):
+    data = read_json(SECRETS_FILE, {})
+    if value:
+        data[name] = value
+    else:
+        data.pop(name, None)
+    SECRETS_FILE.touch(mode=0o600)
+    os.chmod(SECRETS_FILE, 0o600)
+    write_json(SECRETS_FILE, data)
+    os.chmod(SECRETS_FILE, 0o600)
 
 
 def load_state():
@@ -425,6 +449,10 @@ def is_paired(address, timeout=2.0):
         return False
     if m and m.group(1) != "200":
         return None
+    # The game running on the host right now (0 = none).
+    cur = re.search(r"<currentgame>(\d+)</currentgame>", xml)
+    if cur:
+        HOST_RUNNING[address] = int(cur.group(1))
     # Hosts only reveal their MAC (for Wake-on-LAN) to paired clients, over HTTPS.
     mac = re.search(r"<mac>([0-9A-Fa-f:]{17})</mac>", xml)
     if mac and mac.group(1) != "00:00:00:00:00:00":
@@ -434,6 +462,51 @@ def is_paired(address, timeout=2.0):
 
 
 HOST_MACS = {}  # address -> MAC learned from the host itself
+HOST_RUNNING = {}  # address -> id of the app running on the host (0 = none)
+APP_IDS = {}  # address -> {app name: app id}
+
+
+def host_https(address, path, timeout=4, limit=4 << 20):
+    """GET a paired-only GameStream endpoint with Moonlight's client certificate."""
+    ctx = client_ssl_context()
+    if ctx is None:
+        raise RuntimeError("not paired")
+    uid = moonlight_conf()["uniqueid"]
+    sep = "&" if "?" in path else "?"
+    url = f"https://{_http_host(address)}:47984{path}{sep}uniqueid={uid}"
+    with urllib.request.urlopen(url, context=ctx, timeout=timeout) as r:
+        return r.read(limit)
+
+
+def host_applist(address):
+    """[(id, name)] from the host's paired app list, or None if it can't be read."""
+    try:
+        xml = host_https(address, "/applist").decode(errors="replace")
+    except Exception:
+        return None
+    apps = []
+    for m in re.finditer(r"<App>(.*?)</App>", xml, re.S):
+        title = re.search(r"<AppTitle>([^<]*)</AppTitle>", m.group(1))
+        ident = re.search(r"<ID>(\d+)</ID>", m.group(1))
+        if title and ident:
+            name = title.group(1).replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">") \
+                .replace("&quot;", '"').replace("&apos;", "'")
+            apps.append((int(ident.group(1)), name))
+    return apps
+
+
+def host_boxart(address, app_id):
+    """The cover the host serves for an app (what classic Moonlight shows)."""
+    return host_https(address, f"/appasset?appid={app_id}&AssetType=2&AssetIdx=0", timeout=8)
+
+
+def running_app(address):
+    """{"id", "name"} of the game running on the host, or None."""
+    rid = HOST_RUNNING.get(address) or 0
+    if not rid:
+        return None
+    name = next((n for n, i in APP_IDS.get(address, {}).items() if i == rid), None)
+    return {"id": rid, "name": name}
 
 
 def tcp_open(address, port, timeout=1.0):
@@ -561,8 +634,11 @@ class HostStatus(threading.Thread):
         info = serverinfo(address, 1.5)
         online = info is not None or tcp_open(address, 47984, 1.0)
         paired = is_paired(address) if online else None
+        if not online or not paired:
+            HOST_RUNNING.pop(address, None)
         return {"online": online, "paired": paired, "hostname": (info or {}).get("hostname"),
-                "uuid": (info or {}).get("uuid"), "checked": time.time()}
+                "uuid": (info or {}).get("uuid"), "running": HOST_RUNNING.get(address, 0) if paired else 0,
+                "checked": time.time()}
 
     def run(self):
         while True:
@@ -572,7 +648,7 @@ class HostStatus(threading.Thread):
                 addrs = [h["address"] for h in hosts]
                 results = dict(zip(addrs, self.pool.map(self.check, addrs)))
                 changed = any((self.cache.get(a) or {}).get(k) != r.get(k)
-                              for a, r in results.items() for k in ("online", "paired"))
+                              for a, r in results.items() for k in ("online", "paired", "running"))
                 # Hosts added by typing an IP get their real name once we hear from them.
                 with HOSTS_LOCK:
                     fresh = load_hosts()
@@ -610,15 +686,22 @@ def hosts_with_status():
     for h in load_hosts():
         st = STATUS.get(h["address"])
         out.append(dict(h, online=st["online"] if st else None, paired=st["paired"] if st else None,
-                        checked=bool(st)))
+                        running=running_app(h["address"]) if st else None, checked=bool(st)))
     return out
 
 
 def list_apps(address):
     if MOCK:
         time.sleep(0.4)
-        return ["Desktop", "Steam Big Picture", "Elden Ring", "Hades II", "Balatro",
+        apps = ["Desktop", "Steam Big Picture", "Elden Ring", "Hades II", "Balatro",
                 "Cyberpunk 2077", "Hollow Knight: Silksong", "Forza Horizon 5", "Outer Wilds"]
+        APP_IDS[address] = {a: 1000 + i for i, a in enumerate(apps)}
+        return apps
+    # The paired HTTPS app list gives ids too (for the running game and box art).
+    listed = host_applist(address)
+    if listed is not None:
+        APP_IDS[address] = {name: i for i, name in listed}
+        return [name for _, name in listed]
     # Plain `list`, one app per line. (`list --csv` in Moonlight 6.2 hangs after
     # printing and ignores SIGTERM, which made every game list take 20 s.)
     code, out = run([MOONLIGHT, "list", address], timeout=15, env_extra=QT_HEADLESS)
@@ -1134,6 +1217,60 @@ def maybe_auto_update():
     start_update()
 
 
+# ---------------------------------------------------------------- running games
+
+def quit_app(address):
+    """Quit whatever game runs on the host (unsaved progress there is lost)."""
+    if MOCK:
+        HOST_RUNNING.pop(address, None)
+        return True, "Quit"
+    code, out = run([MOONLIGHT, "quit", address], timeout=30, env_extra=QT_HEADLESS)
+    ok = code == 0
+    if ok:
+        HOST_RUNNING[address] = 0
+    lines = [ln for ln in out.splitlines() if ln.strip() and not re.match(r"^\d\d:\d\d:\d\d - ", ln)]
+    STATUS.poke()
+    return ok, (lines[-1] if lines else ("Quit" if ok else "Couldn't quit the game"))
+
+
+AUDIO_INFO = {"stereo": (0x3, 2), "5.1-surround": (0x3F, 6), "7.1-surround": (0x63F, 8)}
+
+
+def prelaunch(address, app, settings):
+    """Start the game on the host ourselves, the way Moonlight would, while
+    Lantern's own launch screen is still showing. Moonlight then finds it
+    running and only resumes, so its own "Starting..." screen is much shorter.
+    Returns True if the host started it. Any failure just leaves the launch
+    to Moonlight, exactly as before."""
+    if MOCK:
+        time.sleep(1.5)
+        return True
+    if settings.get("hdr"):
+        return False  # Moonlight negotiates HDR details on launch; leave it to Moonlight
+    app_id = APP_IDS.get(address, {}).get(app)
+    if not app_id or HOST_RUNNING.get(address):
+        return False
+    try:
+        w, h = str(settings["resolution"]).split("x")
+        mask, channels = AUDIO_INFO.get(settings.get("audio"), AUDIO_INFO["stereo"])
+        q = urllib.parse.urlencode({
+            "appid": app_id, "mode": f"{w}x{h}x{settings['fps']}", "additionalStates": 1,
+            "sops": 1 if settings.get("game_optimization", True) else 0,
+            "rikey": os.urandom(16).hex(), "rikeyid": random.randint(1, 2 ** 31 - 1),
+            "localAudioPlayMode": 1 if settings.get("audio_on_host") else 0,
+            "surroundAudioInfo": (mask << 16) | channels, "remoteControllersBitmap": 1,
+            "gcmap": 1, "gcpersist": 0, "corever": 1})
+        xml = host_https(address, f"/launch?{q}", timeout=40).decode(errors="replace")
+    except Exception as e:
+        log(f"prelaunch {app}: {e!r}")
+        return False
+    ok = "<gamesession>" in xml and "<gamesession>0</gamesession>" not in xml
+    if ok:
+        HOST_RUNNING[address] = app_id
+    log(f"prelaunch {app}: {'started on the PC' if ok else 'host declined'}")
+    return ok
+
+
 # ---------------------------------------------------------------- session control
 
 def desktop_available():
@@ -1211,6 +1348,16 @@ def start_bluetooth():
         log(f"bluetooth: {BT.error}; falling back to bluetoothctl")
         BT = lantern_bt.BluetoothCtl(hub, INPUT, log=log)
     BT.policy = bt_policy
+
+
+ART = lantern_art.Art(ART_DIR, hub, load_settings, load_secret, host_boxart, log=log, mock=MOCK)
+
+
+def host_key(address):
+    for h in load_hosts():
+        if h["address"] == address:
+            return h.get("uuid") or address
+    return address
 
 
 CEC = lantern_cec.CEC(log=log, mock=MOCK)
@@ -1335,6 +1482,7 @@ class Handler(BaseHTTPRequestHandler):
                                        "input": INPUT.status(), "power": POWER.status(),
                                        "cec": CEC.status(), "update": update_summary(),
                                        "first_run": first_run(), "onboarding": st.get("onboarding"),
+                                       "sgdb_key_set": bool(load_secret("steamgriddb")),
                                        "selected_host": st.get("selected_host")})
             if path == "/api/health":
                 return self.send_json({"ok": True, "commit": installed_version()[1][:7],
@@ -1346,14 +1494,33 @@ class Handler(BaseHTTPRequestHandler):
                     CEC.detect()
                     CEC.query_power()
                 return self.send_json(CEC.status())
+            if path.startswith("/api/art/"):
+                f = ART.file_path(path.rsplit("/", 1)[1])
+                if not f:
+                    return self.send_json({"error": "Not found"}, 404)
+                data = f.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", {".jpg": "image/jpeg", ".png": "image/png",
+                                                  ".webp": "image/webp"}.get(f.suffix, "application/octet-stream"))
+                self.send_header("Cache-Control", "max-age=31536000, immutable")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return None
             if path == "/api/profiles":
                 return self.send_json({"profiles": get_profiles(qs.get("address", [""])[0])})
             if path == "/api/apps":
                 address = qs.get("address", [""])[0]
                 try:
-                    return self.send_json({"apps": list_apps(address)})
+                    apps = list_apps(address)
                 except RuntimeError as e:
                     return self.send_json({"apps": [], "error": str(e)}, 502)
+                hk = host_key(address)
+                ids = APP_IDS.get(address, {})
+                ART.want(hk, address, [(ids.get(a), a) for a in apps])
+                art = {a: ART.lookup(hk, a) for a in apps} if load_settings().get("art", True) else {}
+                return self.send_json({"apps": apps, "art": {k: v for k, v in art.items() if v},
+                                       "host_key": hk, "running": running_app(address)})
             if path == "/api/pair":
                 return self.send_json({k: PAIR[k] for k in ("pin", "address", "name", "status", "message")})
             if path == "/api/discover":
@@ -1388,6 +1555,16 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "Unknown host"}, 400)
                 settings = load_settings()
                 settings.update(get_profiles(b["address"]).get(b["app"], {}))  # per-game overrides win
+                running = running_app(b["address"])
+                if running and running["name"] != b["app"]:
+                    if not b.get("quit_running"):
+                        return self.send_json({"error": f"{running['name'] or 'Another game'} is still running",
+                                               "running": running}, 409)
+                    ok, msg = quit_app(b["address"])
+                    if not ok:
+                        return self.send_json({"error": msg}, 502)
+                if not running or running["name"] != b["app"]:
+                    prelaunch(b["address"], b["app"], settings)
                 argv = [MOONLIGHT, "stream", *stream_flags(settings), b["address"], b["app"]]
                 hand_off("stream", argv)
                 return self.send_json({"ok": True})
@@ -1442,6 +1619,23 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "Unknown action"}, 400)
                 save_state(onboarding=None if action == "reset" else action)
                 return self.send_json({"ok": True})
+            if path == "/api/quit":
+                ok, msg = quit_app(str(b.get("address", "")))
+                return self.send_json({"ok": ok, "message": msg}, 200 if ok else 502)
+            if path == "/api/secret":
+                name = str(b.get("name", ""))
+                if name != "steamgriddb":
+                    return self.send_json({"error": "Unknown key"}, 400)
+                value = re.sub(r"\s+", "", str(b.get("value") or ""))
+                if value and not re.fullmatch(r"[A-Za-z0-9]{16,128}", value):
+                    return self.send_json({"error": "That doesn't look like a SteamGridDB key"}, 400)
+                save_secret(name, value)
+                if value:
+                    ART.refresh()  # try again for games that had no art
+                return self.send_json({"ok": True, "set": bool(value)})
+            if path == "/api/art/refresh":
+                ART.refresh()
+                return self.send_json({"ok": True})
             if path == "/api/hosts/select":
                 save_state(selected_host=str(b.get("address", ""))[:253])
                 return self.send_json({"ok": True})
@@ -1469,6 +1663,10 @@ class Handler(BaseHTTPRequestHandler):
                     POWER._set_state("screensaver", "mock")
                 elif what == "sleep":
                     POWER.sleep("menu")
+                elif what == "running":
+                    for addr, ids in APP_IDS.items():
+                        HOST_RUNNING[addr] = ids.get("Elden Ring", 0)
+                    hub.publish("hosts", {"hosts": hosts_with_status()})
                 elif what == "update":
                     UPDATE.update(available=True, latest={"version": "0.3.1", "commit": "f00dfacecafe"})
                     hub.publish("update", update_summary())
