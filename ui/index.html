@@ -36,11 +36,12 @@ html, body { height: 100%; overflow: hidden; background: var(--ink); color: var(
    - big static decorations get their own compositor layer */
 /* The lantern glow. The outer layer follows the page; the inner one slowly
    breathes and drifts (a ~50 s cycle) using only transform and opacity, so the
-   compositor does all the work. */
+   compositor does all the work. The glow is drawn into a small canvas that the
+   GPU stretches: a full-size gradient layer costs a 4K frame too much memory
+   bandwidth to move every frame. */
 #glow-wrap { position: fixed; inset: -20vh -10vw auto auto; width: 70vw; height: 80vh; pointer-events: none; z-index: 0;
   transition: transform 1.2s var(--ease); will-change: transform; }
-#glow { position: absolute; inset: 0; will-change: transform, opacity;
-  background: radial-gradient(closest-side, rgba(245, 183, 92, .13), rgba(226, 109, 61, .05) 55%, transparent 75%);
+#glow { position: absolute; inset: 0; width: 100%; height: 100%; will-change: transform, opacity;
   animation: breathe 52s ease-in-out infinite; }
 @keyframes breathe {
   0%, 100% { transform: translate(0, 0) scale(1); opacity: 1; }
@@ -115,14 +116,16 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 .chip:focus { background: var(--text); color: var(--ink); border-color: transparent; }
 .shelf { display: flex; gap: 1.6rem; overflow: visible; padding: 2.2rem 0 2.5rem; transition: transform .25s var(--ease); will-change: transform; }
 .shelf-wrap { overflow: hidden; margin: 0 -4rem; padding: 0 4rem; }
+/* Each tile keeps its own layer, so focusing one only moves it on the GPU
+   instead of repainting two tiles on every press (that alone cost ~6 fps at 4K). */
 .tile { flex: 0 0 auto; width: 15rem; aspect-ratio: 3 / 4; border-radius: var(--radius); position: relative; overflow: hidden;
-  border: 0; font: inherit; color: var(--text); text-align: left; background: var(--ink-3); }
+  border: 0; font: inherit; color: var(--text); text-align: left; background: var(--ink-3); will-change: transform; }
 .tile .art { position: absolute; inset: 0; }
 .tile .glyph { position: absolute; left: 1.2rem; top: 1rem; font-size: 5.5rem; font-weight: 200; line-height: 1; letter-spacing: -.04em; color: rgba(255, 245, 235, .34); }
 .tile .name { position: absolute; left: 1.2rem; right: 1.2rem; bottom: 1.1rem; font-size: 1.15rem; font-weight: 600; line-height: 1.25; text-shadow: 0 .1rem .5rem rgba(0,0,0,.5); }
 .tile .art { overflow: hidden; }
 .tile .blob { position: absolute; width: 150%; aspect-ratio: 1; border-radius: 50%; transform: translate(-50%, -50%);
-  will-change: transform; pointer-events: none; }
+  pointer-events: none; }
 .tile .cover { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .tile.has-art .glyph { display: none; }
 .tile.has-art::after { content: ""; position: absolute; inset: 45% 0 0; pointer-events: none;
@@ -293,7 +296,7 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 <body class="on-play">
 
 <div id="app">
-<div id="glow-wrap"><div id="glow"></div></div>
+<div id="glow-wrap"><canvas id="glow" width="320" height="320"></canvas></div>
 <header>
   <div class="mark"><i></i>lantern</div>
   <nav id="tabs">
@@ -1957,14 +1960,20 @@ function applyMotion() {
 
 // The focused tile's soft colour blobs drift and swell slowly, each tile in
 // its own way (from its name), and ease back to rest when focus leaves. Only
-// transforms animate, on two small layers, so the compositor does the work.
+// transforms animate, so the compositor does the work. They start once focus
+// has rested on a tile for a moment: moving along the shelf never pays for them.
 const TileFX = {
-  tile: null, anims: [],
+  tile: null, anims: [], timer: 0,
   attach(tile) {
     if (S.settings.reduce_motion || S.power.state !== "awake" || !tile.dataset.app || tile.classList.contains("has-art")) return this.detach();
     if (this.tile === tile) return;
     this.detach();
     this.tile = tile;
+    this.timer = setTimeout(() => this.start(tile), 500);
+  },
+  start(tile) {
+    this.timer = 0;
+    if (this.tile !== tile) return;
     const h = hash(tile.dataset.app);
     $$(".blob", tile).forEach((b, i) => {
       const r = n => (((h >> (n + i * 7)) & 63) / 63 - .5);  // -0.5..0.5, stable per tile
@@ -1980,6 +1989,7 @@ const TileFX = {
   },
   detach(tile) {
     if (!this.tile || (tile && tile !== this.tile)) return;
+    if (this.timer) { clearTimeout(this.timer); this.timer = 0; this.tile = null; return; }  // never started
     $$(".blob", this.tile).forEach(b => {
       const now = getComputedStyle(b).transform;  // freeze where it is...
       b.style.transform = now;
@@ -1992,6 +2002,18 @@ const TileFX = {
     }));
   },
 };
+
+// The glow's gradient, drawn once: the same ellipse the CSS used to paint,
+// stretched to the glow's box by the GPU.
+(() => {
+  const c = $("#glow"), x = c.getContext("2d"), r = c.width / 2;
+  const g = x.createRadialGradient(r, r, 0, r, r, r);
+  g.addColorStop(0, "rgba(245, 183, 92, .13)");
+  g.addColorStop(.55, "rgba(226, 109, 61, .05)");
+  g.addColorStop(.75, "rgba(226, 109, 61, 0)");
+  x.fillStyle = g;
+  x.fillRect(0, 0, c.width, c.height);
+})();
 
 // ============================================================ boot
 (async () => {
