@@ -569,7 +569,8 @@ class BlueZ:
                         "trusted": bool(d.get("Trusted")), "connected": bool(d.get("Connected")),
                         "controller": ctl, "battery": int(bat["Percentage"]) if "Percentage" in bat else None,
                         "input": self.input.has_pad(mac) if (self.input and self.input.available and ctl) else None,
-                        "needs_repair": mac in self.needs_repair})
+                        "needs_repair": mac in self.needs_repair,
+                        "live": self.input.pad_live(mac) if (self.input and self.input.available and ctl) else None})
         out.sort(key=lambda d: (not d["connected"], not d["paired"], not d["controller"], d["name"].lower()))
         return out
 
@@ -1035,7 +1036,8 @@ class BluetoothCtl:
                         "trusted": "Trusted: yes" in info, "connected": "Connected: yes" in info,
                         "controller": ctl, "battery": int(bat.group(1)) if bat else None,
                         "input": self.input.has_pad(mac) if (self.input and self.input.available and ctl) else None,
-                        "needs_repair": mac in self.needs_repair})
+                        "needs_repair": mac in self.needs_repair,
+                        "live": self.input.pad_live(mac) if (self.input and self.input.available and ctl) else None})
         out.sort(key=lambda d: (not d["connected"], not d["paired"], not d["controller"], d["name"].lower()))
         return out
 

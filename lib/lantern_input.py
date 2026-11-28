@@ -106,6 +106,10 @@ class Device:
         self.battery_dir = _battery_dir(dev.path) if kind == "pad" else None
         self.held = set()  # (source, button)
         self.last_event = time.monotonic()
+        # Live once it has sent a button or stick event. An Xbox controller can
+        # get an input device (and battery) while it's still blinking, before
+        # any input flows; the UI calls it connected only once it's live.
+        self.live = False
         self.axes = {}
         if kind == "pad":
             for code in (E.ABS_X, E.ABS_Y):
@@ -170,7 +174,7 @@ class InputBridge:
             devs = list(self.devices.values())
         now = time.monotonic()
         pads = [{"name": d.name, "mac": d.uniq, "bluetooth": d.bluetooth, "family": d.family,
-                 "battery": d.battery(), "quiet_s": round(now - d.last_event, 1)}
+                 "battery": d.battery(), "quiet_s": round(now - d.last_event, 1), "live": d.live}
                 for d in devs if d.kind == "pad"]
         hint = None
         if not pads and not self.last_family and not self.remembered_family and self.family_hint:
@@ -191,6 +195,11 @@ class InputBridge:
         mac = mac.upper()
         with self.lock:
             return any(d.kind == "pad" and d.uniq == mac for d in self.devices.values())
+
+    def pad_live(self, mac):
+        mac = mac.upper()
+        with self.lock:
+            return any(d.kind == "pad" and d.uniq == mac and d.live for d in self.devices.values())
 
     def someone_connected(self):
         """A controller or keyboard is plugged in or connected (the TV remote doesn't count)."""
@@ -387,12 +396,16 @@ class InputBridge:
                     continue
                 dirty = False
                 d.last_event = time.monotonic()
+                became_live = False
                 try:
                     for ev in d.dev.read():
+                        if not d.live and ev.type in (E.EV_KEY, E.EV_ABS):
+                            d.live = became_live = True
                         dirty |= self._handle(d, ev)
                 except BlockingIOError:
                     pass
                 except OSError:
+                    became_live = False
                     # Unplugged / Bluetooth dropped. Release whatever it held.
                     kind = d.kind
                     self._drop(path)
@@ -401,5 +414,7 @@ class InputBridge:
                     dirty = True
                 except Exception as e:  # a bug here must not stop controller input for good
                     self.error = f"read: {e!r}"
+                if became_live:
+                    self._publish_pads()
                 if dirty:
                     self._recompute()
