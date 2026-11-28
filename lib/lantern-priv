@@ -55,12 +55,19 @@ do_update() {
   exec >>"$LOG" 2>&1
   trap 'echo "FAIL ${FAIL_MSG:-unexpected error (line $LINENO)}"' ERR
   set -e
-  echo "STEP Checking for the latest version"
-  FAIL_MSG="Couldn't reach GitHub. Check the internet connection."
-  SHA="$(curl -fsSL --max-time 15 -H 'Accept: application/vnd.github.sha' \
-           "https://api.github.com/repos/$REPO/commits/main" 2>/dev/null || true)"
-  if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
-    SHA="$(git ls-remote "https://github.com/$REPO.git" refs/heads/main 2>/dev/null | cut -f1 || true)"
+  if [ -n "${LANTERN_UPDATE_SRC:-}" ]; then
+    # Testing only: install from a local folder. sudo's env_reset strips this
+    # variable, so it only works from a real root shell, never through
+    # Lantern's sudoers rule.
+    SRC="$LANTERN_UPDATE_SRC"; SHA="local"
+    echo "STEP Installing from $SRC (test)"
+  else
+    echo "STEP Checking for the latest version"
+    FAIL_MSG="Couldn't reach GitHub. Check the internet connection."
+    SHA="$(curl -fsSL --max-time 15 -H 'Accept: application/vnd.github.sha' \
+             "https://api.github.com/repos/$REPO/commits/main" 2>/dev/null || true)"
+    if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+      SHA="$(git ls-remote "https://github.com/$REPO.git" refs/heads/main 2>/dev/null | cut -f1 || true)"
   fi
   [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || SHA=main
   echo "INFO commit $SHA"
@@ -70,6 +77,7 @@ do_update() {
   FAIL_MSG="Download failed."
   curl -fsSL --max-time 120 "https://github.com/$REPO/archive/$SHA.tar.gz" | tar -xz -C "$TMP"
   SRC="$(find "$TMP" -mindepth 1 -maxdepth 1 -type d | head -n1)"
+  fi
   [ -f "$SRC/install.sh" ]
   echo "STEP Installing"
   FAIL_MSG="Couldn't save the current version before updating."

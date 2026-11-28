@@ -1423,9 +1423,9 @@ class Handler(BaseHTTPRequestHandler):
                 POWER.activity(str(b.get("kind", "ui"))[:20])
                 return self.send_json({"state": POWER.state})
             if path == "/api/sleeptimer":
-                minutes = int(b.get("minutes") or 0)
-                if minutes not in (0, 30, 60, 90, 120):
-                    return self.send_json({"error": "Pick 30, 60, 90 or 120 minutes"}, 400)
+                minutes = int(b.get("minutes") or 0)  # the UI offers 30/60/90/120
+                if not 0 <= minutes <= 240:
+                    return self.send_json({"error": "Pick up to 4 hours"}, 400)
                 POWER.set_timer(minutes)
                 return self.send_json(POWER.status())
             if path == "/api/onboarding":
