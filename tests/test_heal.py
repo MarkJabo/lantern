@@ -44,9 +44,7 @@ class HidDevice(unittest.TestCase):
         root = tempfile.mkdtemp()
         d = Path(root, "bus/hid/devices/0005_054C_0CE6.0001")
         d.mkdir(parents=True)
-        (d / "uevent").write_text("DRIVER=playstation
-HID_UNIQ=aa:bb:cc:00:11:22
-")
+        (d / "uevent").write_text("DRIVER=playstation\nHID_UNIQ=aa:bb:cc:00:11:22\n")
         self.assertTrue(hid_device_exists("AA:BB:CC:00:11:22", root))
         self.assertFalse(hid_device_exists("AA:BB:CC:00:11:23", root))  # its input channel never opened
 
