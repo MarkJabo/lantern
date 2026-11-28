@@ -1,6 +1,6 @@
 # Draft: Vibepollo issue (not submitted yet)
 
-Status: draft for review. Reproduced on Vibepollo 2.23.4; recheck on the
+Status: draft for review. Reproduced on Vibepollo 2.23.4 and 2.23.6 (nightly); recheck on the
 newest version before filing.
 
 ## Title
@@ -11,7 +11,7 @@ Automatic DualSense with the USB audio transport installed: if the composite dev
 
 **Setup**
 
-- Vibepollo 2.23.4 on Windows 11 x64, with the optional **DualSense USB audio
+- Vibepollo 2.23.4 and 2.23.6 on Windows 11 x64, with the optional **DualSense USB audio
   and haptics** component installed (log: "DualSense USB/audio transport is
   available"). usbip-win2's "USBip 3.X Emulated Host Controller" enabled.
 - Gamepad type *Vibepollo Virtual Gamepad (automatic)* (`gamepad = vhf`).

@@ -1,77 +1,65 @@
-# Draft: Vibepollo issue (not submitted yet)
-
-Status: draft for review. **Not reproduced on a current version yet**, so
-don't file it as is.
-
-What's known:
-
-- It happened on Vibepollo 2.0.6 with the gamepad type set to *Vibepollo
-  Virtual Gamepad (automatic)* (`gamepad = vhf`), which creates a *VHF
-  DualSense*.
-- After updating to 2.23.4 the `gamepad` line was gone from the config, and
-  with the type on automatic every session since then created a *DualShock 4
-  through ViGEmBus* ("Gamepad 0 will be DualShock 4 controller (auto-selected
-  by client-reported type)"). Rumble stopped sticking, but that path never
-  goes through the VHF feedback code, so the bug wasn't fixed as far as we
-  know, just avoided.
-
-Before filing:
-
-1. Update to the newest Vibepollo (2.23.6 is offered; 2.23.4 is a prerelease
-   build).
-2. Set the gamepad type to *Vibepollo Virtual Gamepad (automatic)*
-   (`gamepad = vhf`) and confirm the log says "VHF gamepad 0 created as a
-   DualSense controller".
-3. Set `min_log_level = debug` (prerelease builds already default to debug;
-   release builds don't), play until something vibrates, and check whether
-   the rumble stops.
-4. If it sticks, paste the fresh "VHF feedback poll summary" lines below and
-   file it. If it doesn't, drop this draft.
+# Draft: Vibepollo issue (ready for review, not submitted yet)
 
 ## Title
 
-VHF DualSense: rumble never stops after the first in-game vibration (stop is deduplicated)
+VHF DualSense: rumble never stops after the first vibration (the stop is deduplicated)
 
 ## Body
 
 **Setup**
 
-- Vibepollo (version: fill in) on Windows 11, gamepad type *Vibepollo
-  Virtual Gamepad (automatic)* (`vhf`), which creates a *VHF DualSense*. The
-  "DualSense USB audio and haptics" transport is not installed.
-- Client: stock Moonlight (moonlight-qt) on Linux (Raspberry Pi 5), physical
-  DualSense over Bluetooth, driven through SDL's HIDAPI driver. Adaptive
-  triggers work.
+- Vibepollo 2.23.6 (nightly, commit d5d350a8de8d) on Windows 11 x64. Also
+  seen on 2.0.6.
+- Gamepad type *Vibepollo Virtual Gamepad (automatic)* (`gamepad = vhf`); the
+  log says "VHF gamepad 0 created as a DualSense controller". The optional
+  DualSense USB audio and haptics transport is not in use ("DualSense
+  USB/audio transport is not installed"), so this is the plain VHF DualSense
+  and the ordinary rumble path, not waveform haptics.
+- Client: stock Moonlight (moonlight-qt 6.2.0) on Linux (Raspberry Pi 5), physical DualSense over
+  Bluetooth through SDL's HIDAPI driver. Adaptive triggers work.
+- Game: The Legend of Zelda: Tears of the Kingdom in a Switch emulator, which
+  drives the DualSense through SDL. The same values (below) appeared in a
+  2.0.6 session with the same game.
 
 **What happens**
 
 The first in-game vibration (a hit or an explosion) starts rumble on the
-client, and it never stops until the session ends. With the gamepad type on
-automatic (a DualShock 4 through ViGEmBus) it doesn't happen.
+client, and it never stops until the stream ends.
 
-**Log** (`min_log_level = debug`), one session on 2.0.6 (replace with a
-current one):
+With the gamepad type set to automatic before the VHF driver was used (a
+DualShock 4 through ViGEmBus), it didn't happen.
+
+**Log** (`min_log_level = debug`), one session on 2.23.6:
 
 ```
-02:31:04 Info:  VHF gamepad 0 created as a DualSense controller
-02:31:06 Debug: VHF feedback poll summary: driver_slot=0 has_rumble_observation=true event_type=5 payload_bytes=32 client_index=0 low=0 high=0 outcome=raise_attempted decoded=1 ...
-02:31:26 Debug: VHF feedback poll summary: driver_slot=0 has_rumble_observation=true event_type=5 payload_bytes=32 client_index=0 low=15360 high=9728 outcome=raise_attempted decoded=6 raise_attempts=1 deduplicated=5 ...
-02:31:32 Info:  CLIENT DISCONNECTED
-02:31:32 Info:  VHF gamepad 0 (a DualSense controller) feedback discarded by the driver this session: none
+07:05:09.066 Info:  CLIENT CONNECTED
+07:05:09.385 Info:  VHF gamepad 0 created as a DualSense controller
+07:05:11.329 Debug: VHF feedback poll summary: driver_slot=0 has_rumble_observation=true event_type=5 payload_bytes=32 client_index=0 low=0 high=0 outcome=raise_attempted decoded=1 raise_attempts=1 deduplicated=0 unavailable=0 poll_errors=0 last_poll_error_status=[00000000]
+07:05:17.169 Debug: VHF feedback poll summary: driver_slot=0 has_rumble_observation=true event_type=5 payload_bytes=32 client_index=0 low=0 high=0 outcome=deduplicated decoded=5 raise_attempts=0 deduplicated=5 unavailable=0 poll_errors=0 last_poll_error_status=[00000000]
+07:05:51.701 Debug: VHF feedback poll summary: driver_slot=0 has_rumble_observation=true event_type=5 payload_bytes=32 client_index=0 low=15360 high=9728 outcome=raise_attempted decoded=2 raise_attempts=1 deduplicated=1 unavailable=0 poll_errors=0 last_poll_error_status=[00000000]
+07:06:03.838 Info:  VHF gamepad 0 (a DualSense controller) feedback discarded by the driver this session: none
 ```
 
-At 02:31:26 the game had written six feedback reports. One was forwarded to
-the client (the nonzero rumble, low=15360 high=9728), and the other five were
-deduplicated. No zero rumble was ever forwarded after it, so the client kept
-rumbling until the session ended at 02:31:32.
+At 07:05:51 the game wrote two feedback reports: one was forwarded (the
+nonzero rumble, low=15360 high=9728) and the other was deduplicated. No zero
+rumble was forwarded after that, and no further feedback summary appears, so
+the client kept rumbling until the session ended 12 seconds later. The
+driver discarded nothing.
+
+The same pattern on 2.0.6 (same game, same values):
+
+```
+02:31:26 Debug: VHF feedback poll summary: ... low=15360 high=9728 outcome=raise_attempted decoded=6 raise_attempts=1 deduplicated=5 ...
+```
 
 **Guess**
 
-2.0.0-beta.3 "Preserved existing PlayStation rumble and trigger feedback when
-games sent partial actuator updates." If the game stops rumble with a report
-that doesn't set the motor-valid flag (or clears the rumble-emulation flag
-instead of writing zero motors), Vibepollo may treat the stop as a partial
-update, keep the old motor values, and deduplicate it.
+2.0.0-beta.3: "Preserved existing PlayStation rumble and trigger feedback when
+games sent partial actuator updates." If the game stops rumble with a
+DualSense output report that doesn't set the motor-valid flag (or that only
+clears the rumble-emulation flag instead of writing zero motors), Vibepollo
+may treat the stop as a partial update, keep the old motor values, and then
+deduplicate the result. That would explain why it's DualSense-only.
 
 **Expected**
 
@@ -79,5 +67,7 @@ When the game stops rumble, the client receives low=0 high=0.
 
 **Workaround**
 
-Turning off "Forward controller rumble", or using the DualShock 4 type
-(no adaptive triggers then).
+Turn off **Forward controller rumble** (`forward_rumble = disabled`): no
+rumble, but adaptive triggers keep working. Or give the affected game a
+different gamepad type in its application settings, if it doesn't need
+DualSense features.
