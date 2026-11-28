@@ -124,14 +124,17 @@ class CEC:
         return ok
 
     def active_source(self):
-        """Physical address of whatever the TV is showing, as reported on the bus. None = nobody answered."""
+        """Ask the bus who's showing on the TV. Returns (phys_addr, logical_addr) or (None, None).
+
+        Soundbars (logical address 5) often answer for themselves no matter
+        what's on screen, so callers should only trust playback devices."""
         if self.mock:
-            return self.phys
+            return self.phys, 8
         if not self._ensure():
-            return None
+            return None, None
         code, out = self._run(*self._d(), "--to", "15", "--request-active-source", timeout=5)
-        m = re.search(r"ACTIVE_SOURCE.*?phys-addr:\s*([0-9a-f.]+)", out, re.S)
-        return m.group(1) if m else None
+        m = re.search(r"Received from [^(]*\((\d+)\).*?ACTIVE_SOURCE.*?phys-addr:\s*([0-9a-f.]+)", out, re.S)
+        return (m.group(2), int(m.group(1))) if m else (None, None)
 
     def query_power(self):
         """Ask the TV whether it's on. Updates and returns self.tv_power."""

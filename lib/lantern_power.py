@@ -41,6 +41,8 @@ class Power:
         self.last_tv_on = 0
         self.last_tv_poll = 0
         self.claimed = False              # Lantern made itself the TV's active input (CEC)
+        self.hdmi_blip = 0                # last time the HDMI connection dropped
+        self._hdmi_was = True
         self.lock = threading.RLock()
         # Hooks set by the API
         self.end_stream = None            # () -> None: stop Moonlight
@@ -90,8 +92,9 @@ class Power:
         self.hub.publish("power", self.status())
 
     # ------------------------------------------------------------ actions
-    def tv_on(self):
+    def tv_on(self, why=""):
         if self._cec_on():
+            self.log(f"cec: switching the TV to Lantern ({why or 'wake'})")
             self.last_tv_on = time.time()
             self.claimed = True  # we just made ourselves the TV's active input
             threading.Thread(target=self.cec.tv_on, daemon=True).start()
@@ -103,7 +106,7 @@ class Power:
             if switch_input is None:
                 switch_input = was == "asleep"
             if switch_input:
-                self.tv_on()
+                self.tv_on(reason)
             if was == "asleep" and self.wake_host:
                 threading.Thread(target=self.wake_host, daemon=True).start()
             self._set_state("awake", reason)
@@ -119,16 +122,21 @@ class Power:
             return True
 
     def _tv_off_if_ours(self, reason):
-        """Standby the TV, unless it's clearly showing another device (another
-        streaming box, say): Lantern dozing off mustn't turn off someone else's show.
+        """Standby the TV, unless someone may be watching something else:
+        Lantern dozing off mustn't turn off another device's show.
         Choosing Sleep in the menu always turns the TV off."""
         if reason != "menu":
-            src = self.cec.active_source()
-            if src and src not in (self.cec.phys, "0.0.0.0"):
-                self.log(f"power: not turning the TV off, it's showing {src}")
+            # Many TVs briefly drop the HDMI signal when you switch inputs, so a
+            # blip since anyone last used Lantern means it may not be on screen.
+            if self.hdmi_blip > self.last_input:
+                self.log("power: not turning the TV off (its input may have been switched away)")
                 return
-            if src == "0.0.0.0" and not self.claimed:
-                self.log("power: not turning the TV off, it's on its own input")
+            # A playback device (another streaming box) saying it's on screen.
+            # Soundbars (logical address 5) answer for themselves regardless,
+            # and the TV answers 0.0.0.0, so neither tells us anything.
+            src, la = self.cec.active_source()
+            if src and la not in (0, 5) and src != self.cec.phys:
+                self.log(f"power: not turning the TV off, another device ({src}) is on screen")
                 return
         self.cec.tv_off()
 
@@ -157,7 +165,7 @@ class Power:
                     self.swallowed.add(button)
                     return False
                 if button == "home":
-                    self.tv_on()  # the Home / PS / Xbox button always brings Lantern to the screen
+                    self.tv_on("Home button")  # the Home / PS / Xbox button always brings Lantern to the screen
                 return True
             if button in self.swallowed:
                 self.swallowed.discard(button)
@@ -199,9 +207,25 @@ class Power:
     def start(self):
         threading.Thread(target=self.run, daemon=True, name="power").start()
 
+    @staticmethod
+    def _hdmi_connected():
+        import glob
+        for path in glob.glob("/sys/class/drm/card*-HDMI-A-*/status"):
+            try:
+                with open(path) as f:
+                    if f.read().strip() == "connected":
+                        return True
+            except OSError:
+                pass
+        return False
+
     def _tick(self):
         now = time.time()
         mode = self._read_mode()
+        hdmi = self._hdmi_connected()
+        if not hdmi and self._hdmi_was:
+            self.hdmi_blip = now
+        self._hdmi_was = hdmi
         with self.lock:
             if mode != self.mode:
                 if self.mode == "stream" and mode == "launcher":
