@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
 
+import lantern_input  # noqa: E402
 import lantern_power  # noqa: E402
 
 
@@ -174,15 +175,33 @@ class Wakes(unittest.TestCase):
         r.settle()
         self.assertEqual(r.cec.ons, ["reconnect"])
 
-    def test_browser_reported_input_cannot_wake_with_the_bridge_running(self):
+    def test_browser_reported_input_never_wakes(self):
+        # The browser's own gamepad reader and its key events: never a wake trigger.
+        for ui_wake in (True, False):
+            r = asleep_rig()
+            r.p.ui_wake = ui_wake
+            for kind in ("controller", "keyboard", "ui"):
+                r.p.activity(kind)
+            r.settle()
+            self.assertEqual((r.p.state, r.cec.ons), ("asleep", []))
+
+    def test_tv_remote_key_never_wakes(self):
         r = asleep_rig()
-        r.p.ui_wake = False
-        r.p.activity("controller")
+        r.p.on_activity("remote", "KEY_UP")
         r.settle()
         self.assertEqual((r.p.state, r.cec.ons), ("asleep", []))
 
-    def test_tv_remote_wakes_without_switching(self):
+    def test_tv_remote_ok_through_the_gate_never_wakes(self):
+        # KEY_OK / KEY_SELECT / KEY_EXIT become "a" / "b" in the bridge.
         r = asleep_rig()
+        self.assertFalse(r.p.gate("a", True, source="remote"))
+        self.assertFalse(r.p.gate("a", False, source="remote"))  # its release is swallowed too
+        r.settle()
+        self.assertEqual((r.p.state, r.cec.ons), ("asleep", []))
+
+    def test_tv_remote_still_dismisses_the_screensaver(self):
+        r = Rig()
+        r.p._set_state("screensaver", "test")
         r.p.on_activity("remote", "KEY_UP")
         r.settle()
         self.assertEqual((r.p.state, r.cec.ons), ("awake", []))
@@ -191,7 +210,7 @@ class Wakes(unittest.TestCase):
 class SafetyNet(unittest.TestCase):
     def test_unconfirmed_wake_goes_back_to_sleep(self):
         r = asleep_rig()
-        r.p.on_activity("remote", "KEY_UP")  # e.g. the TV or soundbar sending a key by itself
+        r.p.wake("test", switch_input=False, confirmed=False)  # a wake nobody followed up
         r.p.woke_at = time.time() - lantern_power.SAFETY_S - 1
         r.p._tick()
         r.settle()
@@ -217,7 +236,7 @@ class SafetyNet(unittest.TestCase):
 
     def test_a_person_confirms_it(self):
         r = asleep_rig()
-        r.p.on_activity("remote", "KEY_UP")
+        r.p.wake("test", switch_input=False, confirmed=False)
         r.p.gate("down", True)  # someone carries on with a controller
         r.p.woke_at = time.time() - lantern_power.SAFETY_S - 1
         r.p._tick()
@@ -260,6 +279,41 @@ class HomeAndStreams(unittest.TestCase):
         self.assertFalse(r.p.stream_press("a"))  # not again right away
         r.settle()
         self.assertEqual(r.cec.ons, ["press"])
+
+
+class BridgeSource(unittest.TestCase):
+    """The input bridge tells the power logic whether a press came from a
+    controller or from the TV remote."""
+
+    class Dev:
+        def __init__(self, kind, held=()):
+            self.kind, self.held = kind, set(held)
+
+        def buttons(self):
+            return set(self.held)
+
+    def bridge(self, rig):
+        b = lantern_input.InputBridge(hub=Hub(), mock=True)
+        b.gate = rig.p.gate
+        return b
+
+    def test_remote_ok_while_asleep_stays_asleep(self):
+        r = asleep_rig()
+        b = self.bridge(r)
+        b.devices = {"/dev/input/event1": self.Dev("remote", ["a"])}
+        b._recompute()
+        b.devices["/dev/input/event1"].held.clear()
+        b._recompute()
+        r.settle()
+        self.assertEqual((r.p.state, r.cec.ons), ("asleep", []))
+
+    def test_controller_press_while_asleep_wakes(self):
+        r = asleep_rig()
+        b = self.bridge(r)
+        b.devices = {"/dev/input/event5": self.Dev("pad", ["a"])}
+        b._recompute()
+        r.settle()
+        self.assertEqual((r.p.state, r.cec.ons), ("awake", ["press"]))
 
 
 if __name__ == "__main__":

@@ -432,9 +432,11 @@ class InputBridge:
 
     def _recompute(self):
         with self.lock:
-            now = set()
+            now, from_pads = set(), set()
             for d in self.devices.values():
                 now |= d.buttons()
+                if d.kind != "remote":
+                    from_pads |= d.buttons()
         for b in BUTTONS:
             if (b in now) != (b in self.state):
                 down = b in now
@@ -447,7 +449,8 @@ class InputBridge:
                         except Exception as e:
                             self.log(f"input: stream press: {e!r}")
                     continue
-                if self.gate is None or self.gate(b, down):
+                source = "pad" if b in from_pads or not down else "remote"
+                if self.gate is None or self.gate(b, down, source):
                     self.hub.publish("input", {"b": b, "down": down, "family": self.last_family})
         self.state = now
 

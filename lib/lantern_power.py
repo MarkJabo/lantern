@@ -205,16 +205,14 @@ class Power:
             self.hub.publish("power", self.status())
 
     def activity(self, kind="ui"):
-        """Input the UI reported (its keyboard events, or controllers it sees
-        through the browser). With the input bridge running, the bridge already
-        handles every real press, so the UI may not wake Lantern from sleep:
-        a browser-side ghost press must never turn the TV on."""
+        """Input the UI reported (keys it received, or controllers it sees
+        through the browser's gamepad reader). Never a wake trigger: only
+        presses the input bridge reads from the devices themselves count, so
+        a browser-side ghost press (or a TV remote key, which also reaches the
+        browser as a key) can never wake Lantern or turn the TV on."""
         with self.lock:
             if self.state == "asleep":
-                if not self.ui_wake:
-                    self.log(f"power: ignored UI-reported {kind} input while asleep (the input bridge handles presses)")
-                    return
-                self.wake(f"{kind} input")
+                self.log(f"power: asleep; ignored {kind} input reported by the browser (not a wake trigger)")
                 return
             self.last_input = time.time()
             self.confirmed = True
@@ -222,9 +220,17 @@ class Power:
                 self.wake(f"{kind} input", switch_input=False)
 
     # ------------------------------------------------------------ input bridge hooks
-    def gate(self, button, down):
-        """Called for every controller button transition in the launcher. False = swallow it."""
+    def gate(self, button, down, source="pad"):
+        """Called for every button transition in the launcher. False = swallow it.
+        source: "pad" (a controller) or "remote" (the TV remote over HDMI-CEC)."""
         with self.lock:
+            if down and source == "remote" and self.state != "awake":
+                # The TV or soundbar remote never wakes Lantern: turning the TV
+                # on with its own remote is the TV's business. Swallow it.
+                if self.state == "asleep":
+                    self.log(f"power: asleep; ignored TV remote key {button} (not a wake trigger)")
+                    self.swallowed.add(button)
+                    return False
             if down:
                 self.last_input = time.time()
                 self.confirmed = True
@@ -266,19 +272,19 @@ class Power:
             if self.state == "awake":
                 self.confirmed = True
                 return
-            # Controller presses are handled (and swallowed) in gate(); the
-            # keyboard and TV remote reach the UI directly, so wake here.
-            # The TV's own remote never switches the input: its keys only reach
-            # Lantern when the TV is already showing it. A remote key can also
-            # come from the TV or soundbar itself, so it wakes Lantern without
-            # confirming it: unless someone carries on, the safety net puts it
-            # back to sleep.
+            # Controller presses are handled (and swallowed) in gate(); keyboard
+            # keys reach the UI directly, so wake here. The TV or soundbar remote
+            # never wakes Lantern from sleep (its keys can come from the TV or
+            # soundbar itself); in the screensaver it only dismisses it.
             if kind == "keyboard":
                 self.wake(f"keyboard input" + (f": {button}" if button else ""),
                           switch_input=self.state == "asleep", trigger="press")
             elif kind == "remote":
-                self.wake(f"TV remote input" + (f": {button}" if button else ""),
-                          switch_input=False, confirmed=self.state != "asleep")
+                if self.state == "asleep":
+                    self.log(f"power: asleep; ignored TV remote key{' ' + str(button) if button else ''} "
+                             "(not a wake trigger)")
+                else:
+                    self.wake("TV remote input" + (f": {button}" if button else ""), switch_input=False)
             else:
                 self.confirmed = True
 
