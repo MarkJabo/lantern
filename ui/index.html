@@ -722,6 +722,15 @@ function move(dir) {
   }
   const els = scopeEls();
   if (!cur || !els.includes(cur)) { focusEl(defaultFocus()); return; }
+  // The chip row above the shelf (All / Favorites, Resume / Quit, Sort) is one
+  // row: left and right stay in it, in order, so the Sort chip at the far end
+  // is reachable (the nearest thing to the right of Favorites is a game tile).
+  if (!topLayer() && (dir === "left" || dir === "right") && cur.closest(".runbar")) {
+    const row = $$(".runbar .f").filter(el => els.includes(el));
+    const next = row[row.indexOf(cur) + (dir === "right" ? 1 : -1)];
+    if (next) focusEl(next);
+    return;
+  }
   // Predictable vertical jumps on the main screen: shelf -> host chips -> tabs -> back down.
   if (!topLayer()) {
     const lastTile = () => $$(".tile[data-app]").find(x => x.dataset.app === S.focusedApp) || $(".tile.f");
@@ -1591,30 +1600,31 @@ function signalHTML(d) {
   return `<span class="sig b${g.bars}${g.weak ? " weak" : ""}" role="img" aria-label="Signal ${g.bars} of 4"><i></i><i></i><i></i><i></i></span><span class="dbm${g.weak ? " weak" : ""}">${dbm}</span>`;
 }
 // ---------- USB Bluetooth adapter: offer it, restart into it, then re-pair controllers on it
+// ---------- Bluetooth adapter: built-in or USB, chosen live (no restart). Lantern
+// only uses the USB adapter while it works and falls back to the built-in radio.
 function adapterHTML() {
   const a = S.adapter; if (!a) return "";
   const usbName = esc(a.usb?.product || "USB Bluetooth adapter");
+  const usingUsb = a.in_use?.bus === "usb";
   const sw = a.switch;
-  if (a.restart_needed) return `<div class="panel radio-warn"><p class="note"><b>Restart to finish switching</b> to ${sw?.to === "usb" ? `the ${usbName}` : "the built-in Bluetooth"}.</p>
-    <div style="margin-top:1rem"><button class="btn primary f" id="ad-restart">${ICON.restart} Restart now</button><button class="btn f" id="ad-undo">Cancel the switch</button></div></div>`;
-  if (sw) {
+  let status = "";
+  if (a.fallback) status = `<div class="panel radio-warn"><p class="note"><b>Using built-in Bluetooth: ${esc((a.why || "").replace(/^built-in Bluetooth \((.*)\)$/, "$1") || "the USB adapter isn't working")}.</b> ${a.usb ? "Try a black USB 2 port, and plug it in directly once to rule out the extension cable." : "Plug it into a black USB 2 port; Lantern switches to it by itself once it's working."}</p>
+    <div style="margin-top:1rem"><button class="btn f" id="ad-use-builtin">Stay on built-in Bluetooth</button></div></div>`;
+  else if (usingUsb) status = `<p class="note" style="margin-top:1rem">Using the ${usbName}. <button class="btn f" id="ad-use-builtin" style="margin-left:.6rem">Use built-in Bluetooth instead</button></p>`;
+  else if (a.usb) status = `<div class="panel radio-warn"><p class="note"><b>${usbName} found.</b> It has its own antenna, so controllers usually reach farther than with the built-in Bluetooth. Use a black USB 2 port for it.</p>
+    <div style="margin-top:1rem"><button class="btn f" id="ad-use-usb">Use the USB adapter</button></div></div>`;
+  if (a.builtin_off && !a.builtin_present) status += `<p class="note" style="margin-top:1rem">The built-in Bluetooth comes back after the next restart (an old setting turned it off at boot).</p>`;
+  if (sw && !a.fallback) {
     const paired = new Set(S.bt.filter(d => d.paired && d.controller).map(d => d.name));
     const list = (sw.controllers || []).map(n => `<span class="${paired.has(n) ? "ok" : ""}">${paired.has(n) ? "✓" : "○"} ${esc(n)}</span>`).join("");
-    return `<div class="panel radio-warn"><p class="note"><b>Now using ${sw.to === "usb" ? `the ${usbName}` : "the built-in Bluetooth"}.</b> Controllers remember the radio they were paired with, so pair each one again: put it in pairing mode (see the right) and Lantern connects it.</p>
+    status += `<div class="panel radio-warn"><p class="note"><b>Pair your controllers again.</b> Controllers remember the radio they were paired with: put each one in pairing mode (see the right) and Lantern connects it.</p>
       ${list ? `<div class="repair-list">${list}</div>` : ""}
       <div style="margin-top:1rem"><button class="btn f" id="ad-done">Done</button></div></div>`;
   }
-  if (a.usb && a.in_use?.bus !== "usb" && !a.builtin_off) return `<div class="panel radio-warn"><p class="note"><b>${usbName} found.</b> It has its own antenna, so controllers usually reach farther than with the built-in Bluetooth (which shares its antenna with Wi-Fi). Use a black USB 2 port for it.</p>
-    <div style="margin-top:1rem"><button class="btn f" id="ad-use-usb">Use the USB adapter</button></div></div>`;
-  if (a.builtin_off && !a.usb) return `<div class="panel radio-warn"><p class="note"><b>The USB Bluetooth adapter isn't plugged in,</b> and the built-in Bluetooth is turned off. Plug the adapter back in, or turn the built-in Bluetooth back on.</p>
-    <div style="margin-top:1rem"><button class="btn f" id="ad-use-builtin">Use built-in Bluetooth</button></div></div>`;
-  if (a.in_use?.bus === "usb") return `<p class="note" style="margin-top:1rem">Using the ${usbName}. <button class="btn f" id="ad-use-builtin" style="margin-left:.6rem">Use built-in Bluetooth instead</button></p>`;
-  return "";
+  return status;
 }
 function wireAdapterButtons() {
   const on = (id, fn) => { const b = document.getElementById(id); if (b) b.onclick = fn; };
-  on("ad-restart", () => session("reboot", "Restarting"));
-  on("ad-undo", () => switchAdapter(S.adapter.switch?.to === "usb" ? "builtin" : "usb", false));
   on("ad-done", async () => { try { S.adapter = await api("/api/bt/adapter", { use: "done" }); } catch {} paintBT(); focusEl($("#bt-scan")); });
   on("ad-use-usb", () => confirmAdapterSwitch("usb"));
   on("ad-use-builtin", () => confirmAdapterSwitch("builtin"));
@@ -1623,18 +1633,16 @@ function confirmAdapterSwitch(use) {
   const usbName = esc(S.adapter?.usb?.product || "USB Bluetooth adapter");
   const names = S.bt.filter(d => d.paired && d.controller).map(d => shortName(d.name));
   openModal(`<h1>${use === "usb" ? `Use the ${usbName}?` : "Use built-in Bluetooth?"}</h1>
-    <p class="lede">${use === "usb" ? "Lantern turns the built-in Bluetooth off and restarts the Pi. Your Bluetooth settings carry over." : "Lantern turns the built-in Bluetooth back on and restarts the Pi."}
-    ${names.length ? `Afterwards, pair ${esc(names.join(", "))} again: controllers remember the radio they were paired with. Lantern lists them for you.` : ""}</p>
-    <div class="actions"><button class="btn f" id="ad-go">Switch and restart</button><button class="btn primary f" id="ad-x">Not now</button></div>`);
+    <p class="lede">${use === "usb" ? "Lantern switches as soon as the adapter is working, and goes back to the built-in Bluetooth by itself if the adapter stops working." : "Lantern switches right away."} No restart needed.
+    ${names.length ? `Then pair ${esc(names.join(", "))} again: controllers remember the radio they were paired with. Lantern lists them for you.` : ""}</p>
+    <div class="actions"><button class="btn f" id="ad-go">Switch</button><button class="btn primary f" id="ad-x">Not now</button></div>`);
   $("#ad-x").onclick = closeModal;
-  $("#ad-go").onclick = () => { closeModal(); switchAdapter(use, true); };
+  $("#ad-go").onclick = () => { closeModal(); switchAdapter(use); };
 }
-async function switchAdapter(use, restart) {
+async function switchAdapter(use) {
   try { S.adapter = await api("/api/bt/adapter", { use }); }
   catch (e) { toast(e.message, true); return; }
-  if (restart && S.adapter.restart_needed) return session("reboot", "Restarting");
-  // Cancelling a switch before the restart: nothing changes, so no re-pairing either.
-  if (!restart && !S.adapter.restart_needed) { try { S.adapter = await api("/api/bt/adapter", { use: "done" }); } catch {} }
+  setTimeout(refreshBT, 2500);  // the new radio takes a moment to come up
   paintBT();
 }
 async function setWifi(on) {

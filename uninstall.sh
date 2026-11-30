@@ -16,7 +16,7 @@ if [ -f /opt/lantern/.prev-target ]; then
 fi
 
 rm -f /etc/sudoers.d/lantern /usr/local/bin/lantern /usr/share/applications/lantern-return.desktop
-rm -f /etc/udev/rules.d/60-lantern-uinput.rules
+rm -f /etc/udev/rules.d/60-lantern-uinput.rules /etc/systemd/journald.conf.d/50-lantern-persistent.conf
 # Built-in Bluetooth back on, if Lantern had switched to a USB adapter.
 for cfg in /boot/firmware/config.txt /boot/config.txt; do
   [ -f "$cfg" ] && sed -i '/^# >>> lantern: built-in Bluetooth off/,/^# <<< lantern$/d' "$cfg"

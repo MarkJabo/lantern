@@ -67,8 +67,9 @@ class CEC:
         return ["-d", str(self.dev)]
 
     # ------------------------------------------------------------ public
-    def register(self):
-        """Announce ourselves as a playback device (like a streaming box)."""
+    def register(self, reason="start"):
+        """Announce ourselves as a playback device (like a streaming box).
+        This claims a logical address; it doesn't turn anything on."""
         with self.lock:
             if self.mock:
                 self.detect()
@@ -76,6 +77,7 @@ class CEC:
                 return True
             if self.dev is None and not self.detect():
                 return False
+            self.log(f"cec: register as a playback device (reason: {reason}; no power or input command)")
             code, out = self._run(*self._d(), "--playback", "--osd-name", "Lantern")
             self.registered = code == 0 and "Logical Address" in out
             if not self.registered:
@@ -89,10 +91,13 @@ class CEC:
             return self.register()
         return True
 
-    def tv_on(self, audio=True):
+    def tv_on(self, audio=True, reason="", trigger=""):
         """Wake the TV and make Lantern its active input. With audio, also ask
         the audio system (a soundbar or receiver on HDMI ARC) to turn on and
-        play the TV's sound, so it comes back after a broadcast standby."""
+        play the TV's sound, so it comes back after a broadcast standby.
+        Every call is logged with its reason and trigger."""
+        self.log(f"cec: send image-view-on + active-source{' + system-audio-mode-request' if audio else ''} "
+                 f"(reason: {reason or '?'}; trigger: {trigger or '?'})")
         if self.mock:
             self.tv_power = "on"
             return True
@@ -115,10 +120,11 @@ class CEC:
                 self.log("cec: asked the audio system to turn on")
         return ok
 
-    def tv_off(self, everything=True):
+    def tv_off(self, everything=True, reason=""):
         """Standby. everything=True broadcasts it, so every HDMI device on the
         bus (a soundbar on ARC, say) turns off too, the way streaming boxes do;
         otherwise only the TV."""
+        self.log(f"cec: send standby to {'every HDMI device' if everything else 'the TV'} (reason: {reason or '?'})")
         if self.mock:
             self.tv_power = "standby"
             return True

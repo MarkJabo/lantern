@@ -28,11 +28,11 @@ class FakeCEC:
         self.offs = []
         self.ons = 0
 
-    def tv_off(self, everything=True):
+    def tv_off(self, everything=True, reason=""):
         self.offs.append(everything)
         return True
 
-    def tv_on(self, audio=True):
+    def tv_on(self, audio=True, reason="", trigger=""):
         self.ons += 1
         return True
 

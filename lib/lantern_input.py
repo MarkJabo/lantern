@@ -132,6 +132,7 @@ class Device:
         self.dropping = False  # after SYN_DROPPED, until the next SYN_REPORT
         self.group = InputBridge._group(dev)
         self.last_event = time.monotonic()
+        self.last_input = time.monotonic()  # a real press or stick movement (for turning idle controllers off)
         # Live once it has sent a button or stick event. An Xbox controller can
         # get an input device (and battery) while it's still blinking, before
         # any input flows; the UI calls it connected only once it's live.
@@ -249,6 +250,8 @@ class InputBridge:
         self.on_activity = None
         #   on_volume(key, repeat): key is "up" | "down" | "mute", from a keyboard
         self.on_volume = None
+        #   on_stream_press(button): a controller press during a game (watched, not grabbed)
+        self.on_stream_press = None
         self.grabs = {}        # path -> (device, uinput copy), during a game
         self.links = {}        # path -> Link (motion-sensor devices), also during a game
         self.link_skip = {}    # path -> ident: not a motion-sensor device
@@ -292,7 +295,8 @@ class InputBridge:
             self.paused = paused
             if not paused:
                 self.warm_until = time.monotonic() + 5  # controllers coming back from the game
-            self.log("input: " + ("releasing controllers for the stream" if paused else "taking controllers back"))
+                self.ignored.clear()  # keyboards and the TV remote were skipped during the game
+            self.log("input: " + ("game started: only watching controllers (never grabbed)" if paused else "game over: controllers drive Lantern again"))
 
     def link_stats(self, mac):
         """Dropouts of a controller's link, or None if it has nothing that reports continuously."""
@@ -301,6 +305,14 @@ class InputBridge:
             if mac and link.group.upper() == mac:
                 return link.stats()
         return None
+
+    def idle_pads(self, seconds):
+        """[(mac, name, idle seconds)] for Bluetooth controllers nobody has
+        touched for at least `seconds` (presses and stick moves count)."""
+        now = time.monotonic()
+        with self.lock:
+            return [(d.uniq, d.name, now - d.last_input) for d in self.devices.values()
+                    if d.kind == "pad" and d.bluetooth and d.uniq and now - d.last_input >= seconds]
 
     def has_pad(self, mac):
         mac = mac.upper()
@@ -349,7 +361,7 @@ class InputBridge:
             return "keyboard"
         return None
 
-    def _scan(self):
+    def _scan(self, pads_only=False):
         paths = set(glob.glob("/dev/input/event*"))
         changed = False
         for path in list(self.devices):
@@ -372,7 +384,9 @@ class InputBridge:
                 continue
             try:
                 kind = self._classify(dev)
-                if not kind:
+                if not kind or (pads_only and kind != "pad"):
+                    # (During a game only controllers are watched; set_paused
+                    # forgets these again when the game ends.)
                     dev.close()
                     self.ignored[path] = ident
                     continue
@@ -424,6 +438,15 @@ class InputBridge:
         for b in BUTTONS:
             if (b in now) != (b in self.state):
                 down = b in now
+                if self.paused:
+                    # A game is streaming: the press belongs to Moonlight, which
+                    # reads the controller itself. Only tell the power logic.
+                    if down and self.on_stream_press:
+                        try:
+                            self.on_stream_press(b)
+                        except Exception as e:
+                            self.log(f"input: stream press: {e!r}")
+                    continue
                 if self.gate is None or self.gate(b, down):
                     self.hub.publish("input", {"b": b, "down": down, "family": self.last_family})
         self.state = now
@@ -447,6 +470,8 @@ class InputBridge:
                 self.log(f"input: volume: {e!r}")
 
     def _handle(self, d, ev):
+        if ev.type == E.EV_KEY and ev.value == 1 and d.kind == "pad":
+            d.last_input = time.monotonic()
         if ev.type == E.EV_KEY:
             if d.kind in ("keyboard", "media") and ev.code in self.vol_keys:
                 self._volume(ev.code, ev.value)
@@ -482,6 +507,7 @@ class InputBridge:
                 d.held -= {("hat", neg), ("hat", pos)}
                 if ev.value:
                     d.held.add(("hat", neg if ev.value < 0 else pos))
+                    d.last_input = time.monotonic()
                     self.last_family = d.family
                     self._activity("pad", neg if ev.value < 0 else pos)
                 return True
@@ -497,6 +523,7 @@ class InputBridge:
                     elif v * sign < STICK_OFF:
                         d.held.discard(k)
                 if d.held - before:
+                    d.last_input = time.monotonic()
                     self.last_family = d.family
                     self._activity("pad")
                 return d.held != before
@@ -731,14 +758,18 @@ class InputBridge:
         last_scan = 0
         while True:
             if self.paused:
-                if self.devices:
-                    for path in list(self.devices):
+                # A game is streaming. Controllers stay open but only watched:
+                # never grabbed, so Moonlight gets every event; presses only go
+                # to on_stream_press and the idle timer. Keyboards, the TV
+                # remote and media keys are let go (volume keys are grabbed
+                # separately and passed on).
+                for path, d in list(self.devices.items()):
+                    if d.kind != "pad":
                         self._drop(path, quiet=True)
-                    self.ignored.clear()
-                    self.state = set()
                 now = time.monotonic()
                 if now - last_scan > 1.0:
                     try:
+                        self._scan(pads_only=True)
                         self._grab_scan()
                         self._link_scan()
                     except Exception as e:
@@ -746,7 +777,9 @@ class InputBridge:
                     last_scan = now
                 try:
                     # Links are read at least every 20 ms: their buffers hold well over that.
-                    self._grab_pump(0.02 if self.links else 0.25)
+                    self._grab_pump(0.02 if (self.links or self.devices) else 0.25)
+                    for key, _ in self.sel.select(timeout=0):
+                        self._read_device(key.data)
                     self._link_tick()
                 except Exception as e:
                     self.error = f"grab: {e!r}"

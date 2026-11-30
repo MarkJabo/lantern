@@ -1,0 +1,256 @@
+"""Hard rules for the TV: Lantern only turns it on or switches its input for a
+real press or an explicit user action, and sleep survives every restart.
+
+Run: python3 -m unittest discover tests
+"""
+
+import json
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+
+import lantern_power  # noqa: E402
+
+
+class Hub:
+    def publish(self, kind, data):
+        pass
+
+
+class CEC:
+    phys = "1.0.0.0"
+
+    def __init__(self, power="on"):
+        self.tv_power = power
+        self.ons, self.offs = [], []
+
+    def tv_on(self, audio=True, reason="", trigger=""):
+        self.ons.append(trigger)
+        return True
+
+    def tv_off(self, everything=True, reason=""):
+        self.offs.append(reason)
+        return True
+
+    def active_source(self):
+        return None, None
+
+    def query_power(self):
+        return self.tv_power
+
+
+class Rig:
+    """A Power instance on a temp state dir, with a controllable HDMI line."""
+
+    def __init__(self, state_dir=None, mode="launcher", tv="on"):
+        self.dir = state_dir or tempfile.mkdtemp()
+        Path(self.dir, "mode").write_text(mode)
+        self.cec = CEC(tv)
+        self.hdmi = True
+        self.conf = {"screensaver": "5", "sleep_after": "20", "cec": True, "standby_all": True}
+        self.logs = []
+        self.p = lantern_power.Power(Hub(), self.cec, self.dir, lambda: self.conf, log=self.logs.append)
+        self.p.hdmi_connected = lambda: self.hdmi
+        self.p.last_tv_poll = time.time() + 3600  # no TV-standby polling in these tests
+
+    def settle(self):
+        time.sleep(0.05)  # CEC calls run on threads
+
+    def restart(self):
+        """A new Lantern process on the same state dir (update, crash, reboot)."""
+        return Rig(self.dir)
+
+
+def asleep_rig():
+    r = Rig()
+    r.p.sleep("menu")
+    r.settle()
+    r.cec.ons.clear()
+    r.cec.offs.clear()
+    return r
+
+
+class Restarts(unittest.TestCase):
+    def test_restart_while_asleep_stays_asleep(self):
+        r = asleep_rig()
+        r2 = r.restart()
+        self.assertEqual(r2.p.state, "asleep")
+        r2.p._tick()
+        r2.settle()
+        self.assertEqual(r2.cec.ons, [])
+
+    def test_stays_asleep_however_long_ago(self):
+        r = asleep_rig()
+        Path(r.dir, "power.json").write_text(json.dumps({"state": "asleep", "t": time.time() - 7 * 86400}))
+        self.assertEqual(r.restart().p.state, "asleep")
+
+    def test_update_while_asleep_never_turns_the_tv_on(self):
+        r = asleep_rig()
+        r.p.maybe_update = lambda: None
+        for _ in range(3):
+            r.p._tick()
+        r2 = r.restart()  # the update restarts the API
+        r2.p._tick()
+        r2.settle()
+        self.assertEqual((r.cec.ons, r2.cec.ons, r2.p.state), ([], [], "asleep"))
+
+    def test_fresh_start_never_turns_the_tv_on(self):
+        r = Rig()
+        r.p._tick()
+        r.settle()
+        self.assertEqual(r.cec.ons, [])
+
+
+class Hotplug(unittest.TestCase):
+    def test_hdmi_drop_and_return_while_asleep(self):
+        r = asleep_rig()
+        r.hdmi = False
+        r.p._tick()
+        r.hdmi = True
+        r.p._tick()
+        r.settle()
+        self.assertEqual((r.cec.ons, r.p.state), ([], "asleep"))
+
+
+class Triggers(unittest.TestCase):
+    def test_only_press_and_user_triggers_reach_the_tv(self):
+        r = Rig()
+        for t in ("timer", "start", "hotplug", "update", "", None):
+            self.assertFalse(r.p.tv_on("test", t))
+        for t in ("press", "home", "reconnect", "user"):
+            self.assertTrue(r.p.tv_on("test", t))
+        r.settle()
+        self.assertEqual(sorted(r.cec.ons), sorted(["press", "home", "reconnect", "user"]))
+
+    def test_sleep_timer_never_turns_the_tv_on(self):
+        r = Rig()
+        r.p.set_timer(1)
+        r.p.timer_deadline = time.time() - 1
+        r.p._tick()
+        r.settle()
+        self.assertEqual((r.cec.ons, r.p.state), ([], "asleep"))
+
+
+class Wakes(unittest.TestCase):
+    def test_controller_press_wakes_and_switches(self):
+        r = asleep_rig()
+        self.assertFalse(r.p.gate("a", True))  # the waking press is swallowed
+        r.settle()
+        self.assertEqual((r.p.state, r.cec.ons), ("awake", ["press"]))
+
+    def test_keyboard_press_wakes_and_switches(self):
+        r = asleep_rig()
+        r.p.on_activity("keyboard", "KEY_ENTER")
+        r.settle()
+        self.assertEqual((r.p.state, r.cec.ons), ("awake", ["press"]))
+
+    def test_link_that_drops_and_returns_is_not_a_press(self):
+        r = asleep_rig()
+        r.p.controller_connected("DualSense", away_s=4)
+        r.settle()
+        self.assertEqual((r.p.state, r.cec.ons), ("asleep", []))
+
+    def test_controller_turned_on_is_a_press(self):
+        r = asleep_rig()
+        r.p.controller_connected("DualSense", away_s=600)
+        r.settle()
+        self.assertEqual((r.p.state, r.cec.ons), ("awake", ["reconnect"]))
+
+    def test_reconnect_after_idle_turn_off_is_a_press(self):
+        r = asleep_rig()
+        r.p.controller_connected("Xbox", away_s=12, idle_off=True)
+        r.settle()
+        self.assertEqual((r.p.state, r.cec.ons), ("awake", ["reconnect"]))
+
+    def test_idle_off_reconnect_while_awake_switches_only_if_needed(self):
+        r = Rig()
+        r.p.controller_connected("Xbox", away_s=900, idle_off=True)  # TV on and showing Lantern
+        r.hdmi = False                                                # TV on another input
+        r.p.controller_connected("Xbox", away_s=900, idle_off=True)
+        r.settle()
+        self.assertEqual(r.cec.ons, ["reconnect"])
+
+    def test_browser_reported_input_cannot_wake_with_the_bridge_running(self):
+        r = asleep_rig()
+        r.p.ui_wake = False
+        r.p.activity("controller")
+        r.settle()
+        self.assertEqual((r.p.state, r.cec.ons), ("asleep", []))
+
+    def test_tv_remote_wakes_without_switching(self):
+        r = asleep_rig()
+        r.p.on_activity("remote", "KEY_UP")
+        r.settle()
+        self.assertEqual((r.p.state, r.cec.ons), ("awake", []))
+
+
+class SafetyNet(unittest.TestCase):
+    def test_unconfirmed_wake_goes_back_to_sleep(self):
+        r = asleep_rig()
+        r.p.on_activity("remote", "KEY_UP")  # e.g. the TV or soundbar sending a key by itself
+        r.p.woke_at = time.time() - lantern_power.SAFETY_S - 1
+        r.p._tick()
+        r.settle()
+        self.assertEqual(r.p.state, "asleep")
+        self.assertEqual(r.cec.offs, ["safety net"])
+
+    def test_fresh_start_with_nobody_there_goes_to_sleep(self):
+        r = Rig()
+        r.p.woke_at = time.time() - lantern_power.SAFETY_S - 1
+        r.p.last_input = time.time()
+        r.p._tick()
+        self.assertEqual(r.p.state, "asleep")
+
+    def test_a_person_confirms_it(self):
+        r = asleep_rig()
+        r.p.on_activity("remote", "KEY_UP")
+        r.p.gate("down", True)  # someone carries on with a controller
+        r.p.woke_at = time.time() - lantern_power.SAFETY_S - 1
+        r.p._tick()
+        self.assertEqual(r.p.state, "awake")
+
+    def test_press_wake_is_confirmed(self):
+        r = asleep_rig()
+        r.p.gate("a", True)
+        r.p.woke_at = time.time() - lantern_power.SAFETY_S - 1
+        r.p._tick()
+        self.assertEqual(r.p.state, "awake")
+
+
+class HomeAndStreams(unittest.TestCase):
+    def test_home_press_sends_nothing_when_tv_shows_lantern(self):
+        r = Rig()
+        r.p.gate("home", True)
+        r.settle()
+        self.assertEqual(r.cec.ons, [])
+
+    def test_home_press_switches_when_tv_is_elsewhere(self):
+        r = Rig()
+        r.hdmi = False
+        r.p.gate("home", True)
+        r.settle()
+        self.assertEqual(r.cec.ons, ["home"])
+
+    def test_stream_press_with_tv_on_the_pi_sends_nothing(self):
+        r = Rig(mode="stream")
+        r.p._tick()
+        self.assertFalse(r.p.stream_press("a"))
+        r.settle()
+        self.assertEqual(r.cec.ons, [])
+
+    def test_stream_press_with_tv_elsewhere_switches_back_once(self):
+        r = Rig(mode="stream")
+        r.p._tick()
+        r.hdmi = False
+        self.assertTrue(r.p.stream_press("home"))
+        self.assertFalse(r.p.stream_press("a"))  # not again right away
+        r.settle()
+        self.assertEqual(r.cec.ons, ["press"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -408,6 +408,15 @@ install_lantern() {
   as_root udevadm control --reload-rules || true
   if [ -e /dev/uinput ]; then as_root chgrp input /dev/uinput && as_root chmod 660 /dev/uinput; fi
 
+  # Logs that survive a reboot. Raspberry Pi OS keeps the journal in memory
+  # only (/usr/lib/systemd/journald.conf.d/40-rpi-volatile-storage.conf); a
+  # later-named drop-in in /etc wins.
+  as_root mkdir -p /etc/systemd/journald.conf.d /var/log/journal
+  printf '[Journal]\nStorage=persistent\nSystemMaxUse=200M\n' \
+    | as_root tee /etc/systemd/journald.conf.d/50-lantern-persistent.conf >/dev/null
+  as_root systemctl restart systemd-journald || true
+  as_root journalctl --flush 2>/dev/null || true
+
   for unit in lantern-api lantern-session; do
     sed "s/__USER__/$USER_NAME/" "$SRC/systemd/$unit.service" | as_root tee "/etc/systemd/system/$unit.service" >/dev/null
   done

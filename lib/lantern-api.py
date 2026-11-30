@@ -121,6 +121,14 @@ SETTINGS_SCHEMA = [
     {"group": "Input", "key": "swap_buttons", "label": "Swap A/B and X/Y", "type": "bool",
      "default": False, "flag": "--swap-gamepad-buttons", "noflag": "--no-swap-gamepad-buttons",
      "hint": "For Nintendo-style layouts."},
+    {"group": "Input", "key": "controller_idle", "label": "Turn off idle controllers", "type": "choice",
+     "options": ["off", "5", "10", "15", "30"], "default": "10", "unit": "min",
+     "hint": "Turns a Bluetooth controller off when nobody has touched it for this long on the home screen. "
+             "Press its PS or Xbox button to turn it back on: that also wakes the TV and switches it to Lantern."},
+    {"group": "Input", "key": "controller_idle_game", "label": "Turn off idle controllers in games", "type": "choice",
+     "options": ["off", "30", "60"], "default": "off", "unit": "min",
+     "hint": "The same during a game. Off by default, so a movie or a long cutscene never ends with a "
+             "\"controller disconnected\" message in the game."},
     {"group": "Input", "key": "background_gamepad", "label": "Controller works in the background", "type": "bool",
      "default": False, "flag": "--background-gamepad", "noflag": "--no-background-gamepad"},
     {"group": "PC", "key": "game_optimization", "label": "Let the PC adjust game settings", "type": "bool",
@@ -1380,6 +1388,7 @@ def start_bluetooth():
     global BT
     if MOCK:
         return
+    BT.prefer = load_state().get("bt_adapter", "builtin")
     if not BT.start():
         log(f"bluetooth: {BT.error}; falling back to bluetoothctl")
         BT = lantern_bt.BluetoothCtl(hub, INPUT, log=log)
@@ -1435,39 +1444,50 @@ def builtin_bt_off():
 
 
 def adapter_status():
-    """Bluetooth adapters, which one is in use, and any switch waiting for a restart."""
+    """Bluetooth adapters, the preferred one, the one in use and why."""
+    st = load_state()
+    prefer = st.get("bt_adapter", "builtin")
     if MOCK:
         ads = [{"name": "hci0", "bus": "uart", "usb": None},
-               {"name": "hci1", "bus": "usb", "usb": {"product": "USB Bluetooth adapter", "vendor": "2357",
-                                                     "product_id": "0604", "manufacturer": "", "path": "1-1"}}]
-        builtin_off = False
+               {"name": "hci1", "bus": "usb", "usb": {"product": "USB Bluetooth adapter", "vendor": "0b05",
+                                                     "product_id": "190e", "manufacturer": "", "path": "1-1"}}]
+        in_use = ads[1] if prefer == "usb" else ads[0]
+        why = "the USB adapter" if prefer == "usb" else "built-in Bluetooth"
+        legacy_off = False
     else:
-        ads, builtin_off = lantern_hci.adapters(), builtin_bt_off()
+        ads, legacy_off = lantern_hci.adapters(), builtin_bt_off()
+        in_use = next((a for a in ads if a["name"] == f"hci{bt_adapter_index()}"), None) if BT.adapter else None
+        why = getattr(BT, "adapter_why", "")
     usb = next((a for a in ads if a["bus"] == "usb"), None)
-    builtin = any(a["bus"] == "uart" for a in ads)
-    in_use = next((a for a in ads if a["name"] == f"hci{bt_adapter_index()}"), None)
-    sw = load_state().get("bt_switch")
-    pending = bool(sw) and ((sw.get("to") == "usb" and builtin) or (sw.get("to") == "builtin" and not builtin))
-    return {"adapters": ads, "usb": usb, "builtin_present": builtin, "builtin_off": builtin_off,
-            "in_use": in_use, "switch": sw, "restart_needed": pending}
+    return {"adapters": ads, "usb": usb, "prefer": prefer, "in_use": in_use, "why": why,
+            "fallback": prefer == "usb" and not (in_use and in_use["bus"] == "usb"),
+            "builtin_present": any(a["bus"] == "uart" for a in ads), "builtin_off": legacy_off,
+            "switch": st.get("bt_switch"), "restart_needed": False}
 
 
 def switch_adapter(use):
+    """Use the USB adapter or the built-in radio, right away. Lantern only
+    moves to the USB adapter once it's working, and falls back to the
+    built-in radio by itself if the adapter is missing or fails."""
     st = adapter_status()
     if use == "usb" and not st["usb"]:
-        return False, "Plug the USB Bluetooth adapter in first."
+        return False, "Plug the USB Bluetooth adapter in first (a black USB 2 port)."
     names = sorted({d["name"] for d in BT.devices() if d["paired"] and d["controller"]})
-    if not MOCK:
-        try:
-            r = subprocess.run(["sudo", "-n", PRIV, "bt-onboard", "off" if use == "usb" else "on"],
-                               capture_output=True, text=True, timeout=20)
-        except Exception as e:
-            return False, f"Couldn't change the Bluetooth setting: {e}"
-        if r.returncode != 0:
-            return False, (r.stderr or r.stdout).strip() or "Couldn't change the Bluetooth setting"
-    save_state(bt_switch={"to": use, "controllers": names, "at": time.time()})
-    log(f"bluetooth: switching to the {'USB adapter' if use == 'usb' else 'built-in Bluetooth'} at the next restart")
+    save_state(bt_adapter=use, bt_switch={"to": use, "controllers": names, "at": time.time()})
+    if hasattr(BT, "set_preference"):
+        BT.set_preference(use)
+    log(f"bluetooth: preference set to the {'USB adapter' if use == 'usb' else 'built-in Bluetooth'}")
     return True, "ok"
+
+
+def cleanup_legacy_adapter_switch():
+    """Earlier versions turned the built-in radio off in config.txt. With a
+    broken adapter that left no Bluetooth at all; remove that block."""
+    if MOCK or not builtin_bt_off():
+        return
+    r = subprocess.run(["sudo", "-n", PRIV, "bt-onboard", "on"], capture_output=True, text=True, timeout=20)
+    log("bluetooth: removed the old 'built-in Bluetooth off' boot setting; it's back after the next restart"
+        if r.returncode == 0 else f"bluetooth: couldn't remove the old boot setting: {r.stderr.strip()}")
 
 
 def set_wifi(on):
@@ -1548,6 +1568,10 @@ def display_status():
 POWER = lantern_power.Power(hub, CEC, STATE_DIR, load_settings, log=log)
 INPUT.log = log
 INPUT.on_volume = _on_volume_key
+INPUT.on_stream_press = POWER.stream_press
+# With the input bridge running it sees every real press; the browser's own
+# gamepad view must not be able to wake Lantern (or the TV) from sleep.
+POWER.ui_wake = not INPUT.available
 INPUT.gate = POWER.gate
 INPUT.on_activity = POWER.on_activity
 INPUT.family_hint = lambda: lantern_input.family_from_names(
@@ -1578,19 +1602,62 @@ POWER.on_mode = lambda mode: INPUT.set_paused(mode == "stream")
 POWER.wake_host = wake_selected_host
 POWER.maybe_update = maybe_auto_update
 
-_pad_count = {"n": 0}
+_usb_pads = {"keys": set()}
+CTRL_GONE = {}   # Bluetooth controller MAC -> when it disconnected
+IDLE_OFF = {}    # Bluetooth controller MAC -> when Lantern turned it off for being idle
 
 
 def _on_pads(data):
-    n = len(data.get("pads", []))
-    if n > _pad_count["n"]:
-        POWER.controller_connected(data["pads"][-1].get("name", "") if data.get("pads") else "")
-    _pad_count["n"] = n
+    # USB controllers: plugging one in is deliberate. Bluetooth ones come
+    # through _on_bt, which knows how long they were away.
+    now = {(p.get("name"), p.get("mac")) for p in data.get("pads", []) if not p.get("bluetooth")}
+    for name, _mac in now - _usb_pads["keys"]:
+        POWER.controller_connected(name or "", away_s=None)
+    _usb_pads["keys"] = now
 
 
 def _on_bt(data):
-    if data.get("event") == "connected" and data.get("controller"):
-        POWER.controller_connected(data.get("name", ""))
+    if not data.get("controller"):
+        return
+    mac = data.get("mac", "")
+    if data.get("event") == "disconnected":
+        CTRL_GONE[mac] = time.time()
+    elif data.get("event") == "connected":
+        gone = CTRL_GONE.pop(mac, None)
+        idle_off = IDLE_OFF.pop(mac, None) is not None
+        POWER.controller_connected(data.get("name", ""), away_s=None if gone is None else time.time() - gone,
+                                   idle_off=idle_off)
+
+
+def controller_idle_loop():
+    """Turn Bluetooth controllers off when nobody has touched them for a while
+    (a host-side disconnect powers them down). Their next button press turns
+    them on again, which wakes the TV and switches it to Lantern."""
+    ticks = 0
+    while True:
+        time.sleep(15)
+        ticks += 1
+        if ticks % 8 == 0 and hasattr(BT, "prune_stale") and not BT.scanning():
+            try:
+                BT.prune_stale()  # leftovers of an LE controller's rotating private addresses
+            except Exception as e:
+                log(f"bluetooth: prune: {e!r}")
+        try:
+            settings = load_settings()
+            key = "controller_idle_game" if POWER.mode == "stream" else "controller_idle"
+            v = str(settings.get(key, "off"))
+            if not v.isdigit():
+                continue
+            for mac, name, idle in INPUT.idle_pads(int(v) * 60):
+                log(f"bluetooth: turning {name} off (untouched for {idle / 60:.0f} min"
+                    f"{' during a game' if POWER.mode == 'stream' else ''})")
+                IDLE_OFF[mac] = time.time()
+                ok, msg = BT.simple("disconnect", mac)
+                if not ok:
+                    IDLE_OFF.pop(mac, None)
+                    log(f"bluetooth: couldn't turn {name} off: {msg}")
+        except Exception as e:
+            log(f"controller idle: {e!r}")
 
 
 hub.on("pads", _on_pads)
@@ -1794,7 +1861,8 @@ class Handler(BaseHTTPRequestHandler):
                             current[s["key"]] = v
                 write_json(SETTINGS_FILE, current)
                 if current.get("cec") and not cec_before:
-                    threading.Thread(target=CEC.register, daemon=True).start()
+                    threading.Thread(target=CEC.register, kwargs={"reason": "HDMI-CEC turned on in Settings"},
+                                     daemon=True).start()
                 if current.get("cec") != cec_before:
                     VOLUME.refresh()  # CEC volume needs CEC
                 hub.publish("power", POWER.status())
@@ -1810,7 +1878,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not POWER.sleep("menu"):
                         return self.send_json({"error": "Lantern can't sleep during a game"}, 409)
                 elif action == "wake":
-                    POWER.wake("ui", switch_input=bool(b.get("switch_input")))
+                    POWER.wake("chosen in the UI", switch_input=bool(b.get("switch_input")), trigger="user")
                 else:
                     return self.send_json({"error": "Unknown action"}, 400)
                 return self.send_json(POWER.status())
@@ -1868,7 +1936,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": True})
             if path == "/api/cec":
                 action = b.get("action")
-                ok = CEC.tv_on() if action == "on" else CEC.tv_off() if action == "off" else CEC.register()
+                if action == "on":
+                    ok = CEC.tv_on(reason="TV connection check in Settings", trigger="user")
+                elif action == "off":
+                    ok = CEC.tv_off(reason="TV connection check in Settings")
+                else:
+                    ok = CEC.register(reason="TV connection check in Settings")
                 return self.send_json({"ok": ok, **CEC.status()}, 200 if ok else 502)
             if MOCK and path.startswith("/api/mock/"):
                 what = path.rsplit("/", 1)[1]
@@ -1981,16 +2054,19 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
     threading.Thread(target=supported_flags, daemon=True).start()  # warm the caches
     threading.Thread(target=supported_pair_flags, daemon=True).start()
+    cleanup_legacy_adapter_switch()
     start_bluetooth()
     INPUT.start()
     STATUS.start()
     POWER.start()
     VOLUME.start()
+    threading.Thread(target=controller_idle_loop, daemon=True, name="controller-idle").start()
     threading.Thread(target=init_pi_volume, daemon=True, name="pi-volume").start()
     threading.Thread(target=update_check_loop, daemon=True, name="update-check").start()
     if load_settings().get("cec", True):
         # Announce ourselves on HDMI-CEC as a playback device (like any streaming box).
-        threading.Thread(target=CEC.register, daemon=True, name="cec-register").start()
+        threading.Thread(target=CEC.register, kwargs={"reason": "Lantern started"}, daemon=True,
+                         name="cec-register").start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     srv.daemon_threads = True
     log(f"Lantern API on http://127.0.0.1:{PORT} (mock={MOCK}, bt={BT.__class__.__name__}, "

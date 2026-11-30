@@ -126,6 +126,72 @@ def note_seen(seen, mac, now):
         s[1], s[2] = now, s[2] + 1
 
 
+STALE_S = 120  # an unpaired device not heard for this long is gone
+
+
+def choose_adapter(paths, bus_of, prefer, usb_failed=None):
+    """Which BlueZ adapter to use: (path, why).
+
+    paths: BlueZ adapter object paths (/org/bluez/hci0, ...)
+    bus_of: path -> "usb" | "uart" | "other"
+    prefer: "usb" or "builtin"
+    usb_failed: paths of USB adapters that wouldn't power on
+
+    The USB adapter is only used once it's there and working; otherwise the
+    built-in radio, so a missing or broken adapter never leaves Lantern with no
+    Bluetooth."""
+    usb_failed = usb_failed or set()
+    paths = sorted(paths)
+    builtin = [p for p in paths if bus_of(p) != "usb"]
+    usb = [p for p in paths if bus_of(p) == "usb"]
+    if prefer == "usb":
+        good = [p for p in usb if p not in usb_failed]
+        if good:
+            return good[0], "the USB adapter"
+        why = "the USB adapter wouldn't start" if usb else "the USB adapter isn't plugged in"
+        return (builtin[0] if builtin else (usb[0] if usb else None)), f"built-in Bluetooth ({why})"
+    if builtin:
+        return builtin[0], "built-in Bluetooth"
+    return (usb[0] if usb else None), "the USB adapter (no built-in Bluetooth)"
+
+
+def dedupe_devices(devs, now, user_scanning=False):
+    """One entry per physical device.
+
+    Bluetooth LE controllers (Xbox) advertise under private addresses that
+    change every few minutes, and BlueZ makes a new device entry for each one
+    it hears, all with the same name. Paired, trusted and connected devices
+    are always kept (BlueZ resolves a paired device's private addresses to
+    its one identity). Unpaired private-address entries named like a paired
+    device are that device advertising: hidden, except during a Scan the user
+    started, where they could be a second controller of the same kind, and
+    even then only the most recently heard one per name. Unpaired entries not
+    heard for STALE_S are dropped."""
+    keep = [d for d in devs if d["paired"] or d["trusted"] or d["connected"]]
+    paired_names = {d["name"] for d in keep}
+    loose = {}
+    for d in devs:
+        if d in keep:
+            continue
+        if now - d.get("last_seen", 0) > STALE_S:
+            continue
+        private = d.get("addr_type") == "random"
+        if private and d["name"] in paired_names and not user_scanning:
+            continue
+        best = loose.get(d["name"])
+        if best is None or d.get("last_seen", 0) > best.get("last_seen", 0):
+            loose[d["name"]] = d
+    return keep + list(loose.values())
+
+
+def stale_private_entries(devs, now):
+    """MACs of unpaired private-address entries BlueZ can forget: never paired,
+    trusted or connected, and not heard for STALE_S."""
+    return [d["mac"] for d in devs
+            if d.get("addr_type") == "random" and not (d["paired"] or d["trusted"] or d["connected"])
+            and now - d.get("last_seen", 0) > STALE_S]
+
+
 def offer_candidate(dev, seen, now, recently_paired):
     """Should Lantern offer (or auto-pair) this BlueZ device?
 
@@ -290,6 +356,9 @@ class BlueZ:
         # Automatic pairing (see autopair_loop)
         self.policy = None          # () -> (allowed: bool, mode: "auto" | "offer")
         self.seen = {}              # mac -> [first, last, count] heard while discovering
+        self.prefer = "builtin"     # "usb": use a USB adapter when one is working
+        self.adapter_why = ""
+        self.started_at = time.time()  # devices never heard since then count as last seen now
         self.recently_paired = {}   # mac -> last time BlueZ had it paired or connected
         self.fails = {}             # mac -> consecutive failed automatic pairings
         self.offered = {}           # mac -> time we last offered it to the user
@@ -346,9 +415,7 @@ class BlueZ:
             return False
         with self.lock:
             self.objects = {str(p): {str(i): dict(v) for i, v in ifs.items()} for p, ifs in objs.items()}
-            adapters = [p for p, ifs in self.objects.items() if ADAPTER in ifs]
-            self.adapter = sorted(adapters)[0] if adapters else None
-        if not self.adapter:
+        if not self._select_adapter():
             self.error = "No Bluetooth adapter found"
             return False
         self.error = None
@@ -375,13 +442,65 @@ class BlueZ:
         except Exception as e:
             self.error = f"Couldn't register pairing agent: {friendly(e)}"
             self.log(f"bluetooth: {self.error}")
-        try:
-            ad = self.bus.get_object(BLUEZ, self.adapter)
-            if not self.objects[self.adapter][ADAPTER].get("Powered"):
-                ad.Set(ADAPTER, "Powered", dbus.Boolean(True), dbus_interface=PROPS, timeout=5)
-        except Exception as e:
-            self.log(f"bluetooth: power on failed: {friendly(e)}")
         return False
+
+    # ------------------------------------------------------------ which adapter
+    def _bus_of(self, path):
+        try:
+            import lantern_hci
+            name = str(path).rsplit("/", 1)[-1]
+            for a in lantern_hci.adapters():
+                if a["name"] == name:
+                    return a["bus"]
+        except Exception:
+            pass
+        return "other"
+
+    def _set_powered(self, path, on):
+        try:
+            self.bus.get_object(BLUEZ, path).Set(ADAPTER, "Powered", dbus.Boolean(on), dbus_interface=PROPS,
+                                                 timeout=8)
+            return True
+        except Exception as e:
+            self.log(f"bluetooth: couldn't power {'on' if on else 'off'} {path.rsplit('/', 1)[-1]}: {friendly(e)}")
+            return False
+
+    def _select_adapter(self):
+        """Pick the adapter (see choose_adapter), power it on and the others off.
+        Runs on the loop thread, at start and whenever an adapter comes or goes."""
+        with self.lock:
+            paths = [p for p, ifs in self.objects.items() if ADAPTER in ifs]
+        failed = set()
+        while True:
+            path, why = choose_adapter(paths, self._bus_of, self.prefer, failed)
+            if not path:
+                self.adapter, self.adapter_why = None, "no Bluetooth adapter"
+                return False
+            if self._set_powered(path, True) or self.objects.get(path, {}).get(ADAPTER, {}).get("Powered"):
+                break
+            if self._bus_of(path) == "usb" and path not in failed:
+                failed.add(path)  # it didn't start: fall back to the built-in radio
+                continue
+            break
+        if path != self.adapter:
+            self.log(f"bluetooth: using {path.rsplit('/', 1)[-1]}: {why}")
+        self.adapter, self.adapter_why = path, why
+        for other in paths:
+            if other != path and self.objects.get(other, {}).get(ADAPTER, {}).get("Powered"):
+                self._set_powered(other, False)  # one radio at a time: controllers know one address
+        return True
+
+    def _reselect(self):
+        """GLib callback: choose the adapter again and tell the UI. Runs once."""
+        self._select_adapter()
+        self.hub.publish("bt", {"event": "changed"})
+        return False
+
+    def set_preference(self, prefer):
+        """"usb" or "builtin"; takes effect right away, no restart."""
+        self.prefer = prefer
+        if self.ok:
+            GLib.idle_add(self._reselect)
 
     def _on_owner(self, name, old, new):
         if new:  # bluetoothd (re)started; our agent registration died with it
@@ -397,6 +516,9 @@ class BlueZ:
             entry = self.objects.setdefault(str(path), {})
             for i, props in ifaces.items():
                 entry[str(i)] = dict(props)
+        if ADAPTER in [str(i) for i in ifaces]:
+            self.log(f"bluetooth: adapter {str(path).rsplit('/', 1)[-1]} appeared")
+            GLib.timeout_add(1500, self._reselect)  # give a new USB adapter's firmware a moment
         if DEVICE in ifaces:
             mac = str(ifaces[DEVICE].get("Address", ""))
             if self.scanning() and "RSSI" in ifaces[DEVICE]:
@@ -411,6 +533,11 @@ class BlueZ:
                     entry.pop(str(i), None)
                 if not entry:
                     self.objects.pop(str(path), None)
+        if ADAPTER in [str(i) for i in ifaces]:
+            self.log(f"bluetooth: adapter {str(path).rsplit('/', 1)[-1]} went away")
+            if str(path) == self.adapter:
+                self.adapter = None
+            GLib.idle_add(self._reselect)
         if DEVICE in [str(i) for i in ifaces]:
             self.hub.publish("bt", {"event": "removed"})
 
@@ -553,11 +680,13 @@ class BlueZ:
         with self.lock:
             return bool(self.objects.get(self.adapter, {}).get(ADAPTER, {}).get("Discovering"))
 
-    def devices(self):
+    def _all_devices(self):
+        """Every named device BlueZ knows on the adapter in use, duplicates included."""
         out = []
+        prefix = f"{self.adapter}/" if self.adapter else ""
         with self.lock:
             items = [(p, dict(ifs.get(DEVICE, {})), dict(ifs.get("org.bluez.Battery1", {})))
-                     for p, ifs in self.objects.items() if DEVICE in ifs]
+                     for p, ifs in self.objects.items() if DEVICE in ifs and str(p).startswith(prefix)]
         for path, d, bat in items:
             name = d.get("Name")
             if not name:  # unnamed devices are noise on a TV
@@ -565,14 +694,36 @@ class BlueZ:
             name = str(d.get("Alias") or name)
             mac = str(d.get("Address", ""))
             ctl = is_controller(name, d.get("Icon"), d.get("Class"), d.get("Appearance"))
+            seen = self.seen.get(mac)
             out.append({"mac": mac, "name": name, "paired": bool(d.get("Paired") or d.get("Bonded")),
                         "trusted": bool(d.get("Trusted")), "connected": bool(d.get("Connected")),
                         "controller": ctl, "battery": int(bat["Percentage"]) if "Percentage" in bat else None,
                         "input": self.input.has_pad(mac) if (self.input and self.input.available and ctl) else None,
                         "needs_repair": mac in self.needs_repair,
-                        "live": self.input.pad_live(mac) if (self.input and self.input.available and ctl) else None})
+                        "live": self.input.pad_live(mac) if (self.input and self.input.available and ctl) else None,
+                        "addr_type": str(d.get("AddressType", "public")),
+                        "last_seen": seen[1] if seen else self.started_at})
+        return out
+
+    def devices(self):
+        out = dedupe_devices(self._all_devices(), time.time(), user_scanning=time.time() < self.user_scan_until)
         out.sort(key=lambda d: (not d["connected"], not d["paired"], not d["controller"], d["name"].lower()))
         return out
+
+    def prune_stale(self):
+        """Forget unpaired private-address entries that have gone quiet (the
+        leftovers of an LE controller's rotating addresses). Paired devices
+        are never touched."""
+        removed = 0
+        for mac in stale_private_entries(self._all_devices(), time.time()):
+            try:
+                self._call(self.adapter, ADAPTER, "RemoveDevice", dbus.ObjectPath(self._dev_path(mac)), timeout=10)
+                removed += 1
+            except Exception:
+                pass
+        if removed:
+            self.log(f"bluetooth: forgot {removed} stale unpaired device entr{'y' if removed == 1 else 'ies'}")
+        return removed
 
     def start_scan(self, seconds=30, background=False):
         if not self.adapter:
