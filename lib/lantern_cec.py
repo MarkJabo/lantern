@@ -17,6 +17,12 @@ import threading
 import time
 
 
+# Logical addresses as the HDMI-CEC standard assigns them.
+CEC_ROLES = {0: "the TV", 1: "recorder 1", 2: "recorder 2", 3: "tuner 1", 4: "playback device 1",
+             5: "the audio system", 6: "tuner 2", 7: "tuner 3", 8: "playback device 2", 9: "recorder 3",
+             10: "tuner 4", 11: "playback device 3", 14: "a specific-use device", 15: "unregistered"}
+
+
 class CEC:
     def __init__(self, log=print, mock=False):
         self.log = log
@@ -28,6 +34,13 @@ class CEC:
         self.last_error = None
         self.registered = False
         self.lock = threading.Lock()
+        # Which input the TV shows, from what the TV and devices announce on
+        # the bus (see heard()). None = not known yet.
+        self.active_phys = None
+        self.active_from = ""            # who announced it
+        self.tv_said_at = 0.0            # monotonic time of the TV's last routing message
+        self.tv_said = None
+        self.listening = False
 
     # ------------------------------------------------------------ helpers
     def _run(self, *args, timeout=6):
@@ -105,6 +118,9 @@ class CEC:
             return False
         ok1, out1 = self._run(*self._d(), "--to", "0", "--image-view-on")
         ok2, out2 = self._run(*self._d(), "--to", "15", "--active-source", f"phys-addr={self.phys}")
+        if ok2 == 0:
+            self._set_active(self.phys, "Lantern")
+            self.tv_said, self.tv_said_at = self.phys, time.monotonic()
         ok = ok1 == 0 and ok2 == 0 and "NACK" not in out1
         if ok:
             self.tv_power = "on"
@@ -134,11 +150,109 @@ class CEC:
         ok = code == 0 and "NACK" not in out
         if ok:
             self.tv_power = "standby"
+            self.active_phys = None
             self.last_error = None
         else:
             self.last_error = "The TV didn't respond to HDMI-CEC"
             self.log(f"cec: tv_off: {out.strip()[-200:]}")
         return ok
+
+    # ------------------------------------------------------------ listening
+    @staticmethod
+    def _phys(hi, lo):
+        return f"{hi >> 4}.{hi & 15}.{lo >> 4}.{lo & 15}"
+
+    def input_is_us(self):
+        """True / False if the TV is known to show Lantern or something else, None if unknown."""
+        if self.mock:
+            return None
+        if self.tv_power == "standby":
+            return False
+        if self.active_phys is None or self.phys is None:
+            return None
+        return self.active_phys == self.phys
+
+    def _set_active(self, phys, who):
+        if phys != self.active_phys:
+            ours = " (Lantern)" if phys == self.phys else ""
+            self.log(f"cec: TV input is now {phys}{ours}, announced by {who}")
+        self.active_phys, self.active_from = phys, who
+
+    def heard(self, raw, now=None):
+        """One message from the bus (raw bytes: header, opcode, operands).
+
+        The TV switching inputs broadcasts SET_STREAM_PATH (or ROUTING_CHANGE)
+        with the new input's address; a device taking the screen broadcasts
+        ACTIVE_SOURCE. The soundbar (logical address 5) is ignored: it claims
+        to be the active source whatever the TV shows. A device's claim within
+        3 s of the TV naming a different input is an echo, not a switch."""
+        now = time.monotonic() if now is None else now
+        if len(raw) < 2:
+            return
+        init, dest, op, pl = raw[0] >> 4, raw[0] & 15, raw[1], raw[2:]
+        who = CEC_ROLES.get(init, f"logical address {init}")
+        if op == 0x36:  # STANDBY
+            self.log(f"cec: heard Standby from {who} to {'everyone' if dest == 15 else CEC_ROLES.get(dest, dest)}")
+            if dest == 15:  # everything on the bus goes to standby, the TV too
+                self.tv_power = "standby"
+                self.active_phys = None
+            return
+        if op in (0x86, 0x80, 0x81) and init == 0 and len(pl) >= 2:  # SET_STREAM_PATH, ROUTING_CHANGE/INFO
+            phys = self._phys(pl[2], pl[3]) if op == 0x80 and len(pl) >= 4 else self._phys(pl[0], pl[1])
+            self.tv_said, self.tv_said_at = phys, now
+            self.tv_power = "on"
+            self._set_active(phys, who)
+            return
+        if op == 0x82 and len(pl) >= 2:  # ACTIVE_SOURCE
+            phys = self._phys(pl[0], pl[1])
+            if init == 5:
+                return  # audio systems often claim it whatever the TV shows
+            if init != 0 and self.tv_said and phys != self.tv_said and now - self.tv_said_at < 3:
+                return  # an echo right after the TV chose another input
+            if init == 0:
+                self.tv_said, self.tv_said_at = phys, now
+            self._set_active(phys, who)
+            return
+        if op == 0x9D and len(pl) >= 2:  # INACTIVE_SOURCE
+            if self._phys(pl[0], pl[1]) == self.active_phys:
+                self.active_phys = None
+            return
+        if op == 0x90 and init == 0 and pl:  # REPORT_POWER_STATUS from the TV
+            self.tv_power = "on" if pl[0] in (0, 2) else "standby" if pl[0] in (1, 3) else self.tv_power
+
+    def start_listener(self):
+        """Keep a cec-ctl reading the bus (messages to Lantern and broadcasts;
+        no root needed), feeding heard()."""
+        if self.mock or self.listening or not self.available():
+            return
+        self.listening = True
+        threading.Thread(target=self._listen_loop, daemon=True, name="cec-listen").start()
+
+    def _listen_loop(self):
+        raw_re = re.compile(r"Raw:\s*((?:0x[0-9a-fA-F]{2}\s*)+)")
+        while True:
+            if self.dev is None and not self.detect():
+                time.sleep(15)
+                continue
+            try:
+                proc = subprocess.Popen(["cec-ctl", "-d", str(self.dev), "--wait-for-msgs", "--show-raw"],
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+                # Ask once who's on screen; the answers are broadcasts heard above.
+                # A query only: it turns nothing on and switches nothing.
+                threading.Timer(1.5, lambda: self._run(*self._d(), "--to", "15", "--request-active-source",
+                                                       timeout=5)).start()
+                for line in proc.stdout:
+                    m = raw_re.search(line)
+                    if m:
+                        try:
+                            self.heard(bytes(int(x, 16) for x in m.group(1).split()))
+                        except Exception as e:
+                            self.log(f"cec: couldn't read a message: {e!r}")
+                proc.wait()
+            except Exception as e:
+                self.log(f"cec: listener: {e!r}")
+            self.active_phys = None  # missed messages while it was down
+            time.sleep(5)
 
     def active_source(self):
         """Ask the bus who's showing on the TV. Returns (phys_addr, logical_addr) or (None, None).

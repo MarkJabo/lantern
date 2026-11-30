@@ -145,14 +145,17 @@ class Power:
         return True
 
     def tv_shows_lantern(self):
-        """Best guess, without asking the soundbar (which answers for itself):
-        the TV drops the HDMI connection when it shows another input or turns
-        off, so no connection = not showing Lantern; with a connection, the TV
-        must also be on."""
+        """Is the TV showing Lantern? What the TV announced on the bus wins
+        (it broadcasts every input change; see CEC.heard). Until something
+        was heard: no HDMI connection = no; otherwise yes unless the TV is
+        known to be in standby. Never asks the bus (audio systems answer
+        "who's on screen?" for themselves)."""
+        known = self.cec.input_is_us() if self._cec_on() and hasattr(self.cec, "input_is_us") else None
+        if known is not None:
+            return known
         if not self.hdmi_connected():
             return False
-        power = self.cec.query_power() if self._cec_on() else "on"
-        return power != "standby"
+        return self.cec.tv_power != "standby"
 
     # ------------------------------------------------------------ actions
     def wake(self, reason="", switch_input=None, trigger="press", confirmed=True):
@@ -257,7 +260,7 @@ class Power:
         with self.lock:
             self.last_input = time.time()
             self.confirmed = True
-            if self.mode != "stream" or self.hdmi_connected():
+            if self.mode != "stream" or self.tv_shows_lantern():
                 return False
             if time.time() - self.last_stream_switch < STREAM_SWITCH_GAP:
                 return False

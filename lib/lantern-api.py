@@ -2067,6 +2067,7 @@ def main():
         # Announce ourselves on HDMI-CEC as a playback device (like any streaming box).
         threading.Thread(target=CEC.register, kwargs={"reason": "Lantern started"}, daemon=True,
                          name="cec-register").start()
+        CEC.start_listener()  # follows which input the TV shows
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     srv.daemon_threads = True
     log(f"Lantern API on http://127.0.0.1:{PORT} (mock={MOCK}, bt={BT.__class__.__name__}, "
