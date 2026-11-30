@@ -324,7 +324,7 @@ class Power:
                 self.confirmed = True
                 if self.state == "screensaver":
                     self.wake("controller connected", switch_input=False)
-                elif idle_off and self.mode == "launcher" and not self.tv_shows_lantern():
+                if idle_off and self.mode == "launcher" and not self.tv_shows_lantern():
                     # Turned back on after Lantern switched it off: someone wants Lantern.
                     self.tv_on(f"{name or 'controller'} turned on after its idle turn-off", "reconnect")
 

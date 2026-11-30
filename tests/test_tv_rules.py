@@ -179,6 +179,14 @@ class Wakes(unittest.TestCase):
         r.settle()
         self.assertEqual(r.cec.ons, ["reconnect"])
 
+    def test_idle_off_reconnect_from_the_screensaver_switches_if_needed(self):
+        r = Rig()
+        r.p._set_state("screensaver", "test")
+        r.cec.known = False  # the TV announced another input
+        r.p.controller_connected("Xbox", away_s=90, idle_off=True)
+        r.settle()
+        self.assertEqual((r.p.state, r.cec.ons), ("awake", ["reconnect"]))
+
     def test_browser_reported_input_never_wakes(self):
         # The browser's own gamepad reader and its key events: never a wake trigger.
         for ui_wake in (True, False):
