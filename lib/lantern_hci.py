@@ -126,11 +126,37 @@ def rssi_all(dev_id=0):
     return out
 
 
-def strength(raw, link_type):
-    """{"dbm", "approx", "bars" 0-4, "weak"} for one link's reading."""
+# Chips that report a classic link's RSSI in plain dBm instead of relative to
+# the golden range (Bluetooth SIG company IDs: Intel, MediaTek, Realtek).
+# Broadcom/Cypress (the Pi's own radio) report golden-range values.
+ABSOLUTE_RSSI = {2, 70, 93}
+OP_READ_LOCAL_VERSION = (0x04 << 10) | 0x0001
+
+
+def manufacturer(dev_id=0):
+    """The adapter chip's Bluetooth SIG company ID (HCI Read Local Version
+    Information, allowed without root), or None."""
+    try:
+        s = _cmd_socket(dev_id)
+    except OSError:
+        return None
+    try:
+        st, data = _command(s, OP_READ_LOCAL_VERSION, b"")
+        if st == 0 and len(data) >= 6:
+            return struct.unpack_from("<H", data, 4)[0]  # hci_ver, hci_rev(2), lmp_ver, manufacturer(2)
+    except OSError:
+        pass
+    finally:
+        s.close()
+    return None
+
+
+def strength(raw, link_type, absolute=False):
+    """{"dbm", "approx", "bars" 0-4, "weak"} for one link's reading.
+    absolute: the chip reports classic links in dBm too (see ABSOLUTE_RSSI)."""
     if raw is None:
         return None
-    if link_type == LE_LINK:
+    if link_type == LE_LINK or absolute:
         dbm, approx = raw, False
     else:
         dbm = GOLDEN_HIGH + raw if raw > 0 else GOLDEN_LOW + raw

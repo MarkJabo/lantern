@@ -847,8 +847,11 @@ class BlueZ:
         now = time.time()
         with self.lock:
             items = [dict(ifs[DEVICE]) for ifs in self.objects.values() if DEVICE in ifs]
+        # A controller whose pairing broke (no HID record) and is back in pairing
+        # mode is asking to be paired again, even if it was paired minutes ago.
+        recent = {m: t for m, t in self.recently_paired.items() if m not in self.needs_repair}
         return [(str(d["Address"]), str(d.get("Alias") or d.get("Name") or "Controller"))
-                for d in items if offer_candidate(d, self.seen, now, self.recently_paired)]
+                for d in items if offer_candidate(d, self.seen, now, recent)]
 
     def autopair_loop(self):
         """Background discovery, so a controller in pairing mode is noticed
