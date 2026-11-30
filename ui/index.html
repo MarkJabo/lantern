@@ -301,6 +301,15 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 #volind .vn { font-variant-numeric: tabular-nums; font-size: 1.1rem; min-width: 2.2rem; text-align: right; }
 .aud-grid { display: grid; grid-template-columns: 1fr 1fr; gap: .6rem; margin-top: .7rem; }
 .aud-grid .row { padding: .8rem 1.2rem; }
+.spk-layouts { margin-top: 1.4rem; }
+.spk-room { display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 5.2rem); gap: .9rem; margin: 1.4rem 0 .4rem; }
+.spk { font: inherit; color: var(--dim); background: var(--ink-3); border: 1px solid var(--line); border-radius: 1rem;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .25rem; font-size: 1.05rem; }
+.spk .k { font-size: .75rem; font-weight: 700; letter-spacing: .12em; opacity: .7; }
+.spk:focus { background: var(--text); color: var(--ink); border-color: transparent; }
+.spk.playing { border-color: var(--amber); box-shadow: 0 0 0 .2rem var(--amber), 0 0 2rem rgba(245,183,92,.35); color: var(--text); }
+.spk.playing:focus { color: var(--ink); }
+.spk-you { grid-row: 2; grid-column: 2; display: grid; place-items: center; color: var(--dim); font-size: .95rem; letter-spacing: .1em; text-transform: uppercase; opacity: .6; }
 .toast { position: fixed; z-index: 90; left: 50%; bottom: 3rem; transform: translate(-50%, 2rem); opacity: 0;
   background: var(--text); color: var(--ink); padding: 1rem 1.6rem; border-radius: 99rem; font-size: 1.1rem; font-weight: 600;
   transition: transform .3s var(--ease), opacity .3s; will-change: transform, opacity; }
@@ -2066,6 +2075,7 @@ function renderSettings() {
     if (s.group !== group) { group = s.group; html += `<h2 class="group-label">${esc(group)}</h2><div class="list">`; }
     html += `<button class="row f" data-key="${s.key}" ${s.type !== "bool" ? `data-adjust="${s.key}"` : ""}><span class="grow"><div class="t">${esc(s.label)}</div></span><span class="v">${fmtSetting(s, S.settings[s.key])}</span></button>`;
     if (s.key === "fps") html += `<button class="row f" id="set-display"><span class="ico">${ICON.tv}</span><span class="grow"><div class="t">Your TV during games</div><div class="s" id="display-status">${esc(displayLine())}</div></span>${displayTag()}</button>`;
+    if (s.key === "audio_on_host") html += `<button class="row f" id="set-speakers"><span class="ico">${ICON.vol}</span><span class="grow"><div class="t">Speaker test</div><div class="s">A tone from each speaker, for stereo, 5.1 or 7.1</div></span></button>`;
     if (s.key === "cec") html += `<button class="row f" id="set-cec"><span class="ico">${ICON.tv}</span><span class="grow"><div class="t">TV connection</div><div class="s" id="cec-status">${esc(cecSummary())}</div></span></button>`;
     if (s.key === "audio_on_host") html += volumeRowsHTML();
     const nxt = schema[schema.indexOf(s) + 1];
@@ -2087,6 +2097,7 @@ function renderSettings() {
   $("#set-classic").onclick = () => session("moonlight", "Opening classic Moonlight");
   $("#set-sounds").onfocus = () => big("UI sounds", "Plays each sound so you can hear them on your TV or soundbar. Left and right change the style and the volume.");
   $("#set-sounds").onclick = () => openAudition();
+  const spk = $("#set-speakers"); if (spk) spk.onclick = () => openSpeakerTest();
   wireVolumeRows(big);
   $("#set-onboard").onfocus = () => big("Set up again", "Walks you through pairing a controller and a PC, like the first time you turned Lantern on. Your current controllers and PCs stay.");
   $("#set-onboard").onclick = () => { api("/api/onboarding", { action: "reset" }).catch(() => {}); Onb.start(); };
@@ -2479,6 +2490,57 @@ function openAudition() {
   });
   $("#modal").dataset.audition = "1";
   auditionAdjust.paint = paint;
+}
+// ---------- Speaker test: a tone from each speaker, played by the Pi.
+const SPK_POS = { FL: [1, 1], FC: [1, 2], FR: [1, 3], SL: [2, 1], SR: [2, 3], RL: [3, 1], LFE: [3, 2], RR: [3, 3] };
+async function openSpeakerTest() {
+  let info;
+  try { info = await api("/api/audio/speakers"); } catch (e) { return toast(e.message, true); }
+  let layout = info.layouts[info.default] ? info.default : "stereo", playing = false;
+  const label = k => k === "stereo" ? "Stereo" : k;
+  openModal(`<h1>Speaker test</h1><p class="lede">Press ${kbd("a")} on a speaker to hear a tone from it, or play them all in turn.</p>
+    <div class="viewchips spk-layouts">${Object.keys(info.layouts).map(k => `<button class="chip runchip viewchip f spk-lay" data-lay="${k}">${label(k)}</button>`).join("")}</div>
+    <div class="spk-room" id="spk-room"></div>
+    <p class="note" id="spk-note"></p>
+    <div class="actions btns"><button class="btn primary f" id="spk-all">${ICON.play} Play all</button><button class="btn f" id="spk-done">Done</button></div>`);
+  const fmt = ([n, c]) => `${n}${c === 6 ? " 5.1" : c === 8 ? " 7.1" : ""}`;
+  const note = () => {
+    const parts = [];
+    const tv = info.tv;
+    if (tv) parts.push(`${tv.name || "Your TV"} accepts ${tv.pcm_channels > 2 ? `${tv.pcm_channels}-channel` : "stereo"} PCM` +
+      (tv.formats.length ? `, and ${tv.formats.map(fmt).join(", ")} as compressed audio.` : "."));
+    if (info.output_channels === 2 && layout !== "stereo")
+      parts.push("The Pi's output is stereo, so the center plays from both sides, the surround speakers from the left or right, and the subwoofer may be silent. Surround from games is mixed down the same way.");
+    return parts.join(" ");
+  };
+  const paint = () => {
+    $("#spk-room").innerHTML = info.layouts[layout].map(c => {
+      const [r, col] = SPK_POS[c.id];
+      return `<button class="spk f" data-ch="${c.id}" style="grid-row:${r};grid-column:${col}"><span>${esc(c.name)}</span><span class="k">${c.id}</span></button>`;
+    }).join("") + `<div class="spk-you">You</div>`;
+    $$("#modal .spk-lay").forEach(b => b.classList.toggle("sel", b.dataset.lay === layout));
+    $("#spk-note").textContent = note();
+    $$("#modal .spk").forEach(b => b.onclick = () => playOne(b.dataset.ch));
+  };
+  const playOne = async ch => {
+    if (playing) return;
+    playing = true;
+    const b = $(`#modal .spk[data-ch="${ch}"]`);
+    b?.classList.add("playing");
+    try { await api("/api/audio/tone", { layout, channel: ch }); } catch (e) { toast(e.message, true); }
+    b?.classList.remove("playing");
+    playing = false;
+  };
+  $$("#modal .spk-lay").forEach(b => b.onclick = () => { if (playing) return; layout = b.dataset.lay; paint(); focusEl(b); });
+  $("#spk-all").onclick = async () => {
+    for (const c of info.layouts[layout]) {
+      if (!$("#spk-room")) return;  // closed
+      await playOne(c.id);
+      await sleep(250);
+    }
+  };
+  $("#spk-done").onclick = () => closeModal();
+  paint();
 }
 function auditionAdjust(what, d) {
   if (what === "style") adjustSetting("sound_style", d);

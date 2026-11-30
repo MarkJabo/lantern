@@ -138,6 +138,19 @@ class CECTest(unittest.TestCase):
         self.assertEqual(v2.pi_state, [100, False])  # the Pi's output is left alone
         self.assertLess(PROBE_EVERY_LEFT(v2), 30)    # and it asks again soon
 
+    def test_a_new_pi_output_starts_at_100_then_keeps_the_users_level(self):
+        import tempfile
+        cec = FakeCEC(20, answers=False)
+        v = make(cec, pi=(50, True))
+        v.memory = str(Path(tempfile.mkdtemp()) / "volume.json")
+        v.pi_output = lambda: "hdmi-stereo"
+        v._probe()
+        self.assertEqual(v.pi_state, [100, False])
+        self.assertEqual((v.backend, v.level), ("pipewire", 100))
+        v.pi_state = [35, False]  # the user turned it down
+        v._probe()
+        self.assertEqual(v.pi_state, [35, False])
+
     def test_falls_back_to_pipewire(self):
         v = make(FakeCEC(answers=False), pi=(40, False))
         v._probe()

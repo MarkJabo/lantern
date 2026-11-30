@@ -48,6 +48,7 @@ import lantern_input  # noqa: E402
 import lantern_power  # noqa: E402
 import lantern_library  # noqa: E402
 import lantern_radio  # noqa: E402
+import lantern_speakers  # noqa: E402
 import lantern_volume  # noqa: E402
 
 PORT = int(os.environ.get("LANTERN_PORT", "8737"))
@@ -1440,6 +1441,24 @@ def bt_signal():
             for mac, (raw, ltype) in lantern_hci.rssi_all(idx).items()}
 
 
+SPEAKERS = lantern_speakers.Speakers(log=log, mock=MOCK)
+AUDIO_LAYOUT = {"stereo": "stereo", "5.1-surround": "5.1", "7.1-surround": "7.1"}
+
+
+def speaker_info():
+    """For the speaker test: the layouts, what the TV accepts, and how many
+    channels the Pi's output has (2 = surround is mixed down to stereo)."""
+    if MOCK:
+        tv, out = {"name": "TV", "pcm_channels": 2, "formats": [["Dolby Digital", 6], ["DTS", 6]]}, 2
+    else:
+        tv = lantern_speakers.tv_audio()
+        m = re.search(r'audio\.channels = "(\d+)"', VOLUME._wpctl("inspect", "@DEFAULT_AUDIO_SINK@")[1])
+        out = int(m.group(1)) if m else None
+    return {"layouts": {k: lantern_speakers.names(k) for k in lantern_speakers.LAYOUTS},
+            "default": AUDIO_LAYOUT.get(load_settings().get("audio"), "stereo"),
+            "tv": tv, "output_channels": out}
+
+
 _CHIP = {}  # adapter index -> chip manufacturer (Bluetooth SIG company ID)
 _EXTRAS = {"at": 0, "data": {}}
 
@@ -1837,6 +1856,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(BT.pair_status())
             if path == "/api/volume":
                 return self.send_json(VOLUME.status())
+            if path == "/api/audio/speakers":
+                return self.send_json(speaker_info())
             if path == "/api/bt/signal":
                 return self.send_json({"signal": bt_signal(), "links": bt_links()})
             if path == "/api/bt/adapter":
@@ -2058,6 +2079,14 @@ class Handler(BaseHTTPRequestHandler):
                 if not ok:
                     return self.send_json({"error": msg}, 409)
                 return self.send_json({"ok": True, "radio": radio_status()})
+            if path == "/api/audio/tone":
+                if POWER.mode == "stream":
+                    return self.send_json({"error": "Not during a game"}, 409)
+                try:
+                    played = SPEAKERS.play(b.get("layout", ""), b.get("channel", ""))
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+                return self.send_json({"ok": played, "busy": not played})
             if path == "/api/bt/pair":
                 try:
                     return self.send_json(BT.start_pair(b.get("mac", "")))

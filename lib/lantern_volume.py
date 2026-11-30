@@ -162,6 +162,10 @@ class Volume:
     def _probe(self):
         self.last_probe = time.time()
         before = self.backend
+        try:
+            self._first_use()
+        except Exception as e:
+            self.log(f"volume: {e!r}")
         st = self._cec()
         if st:
             self.backend = "cec"
@@ -200,29 +204,65 @@ class Volume:
             self.log(f"volume: using {self.backend or 'nothing'}"
                      f"{f' ({self.device})' if self.backend == 'cec' else ''}")
 
-    def _remembered(self):
-        """(name, when) of the audio system that last answered over CEC, or None."""
+    def _mem(self):
         if not self.memory:
-            return None
+            return {}
         try:
             with open(self.memory) as f:
                 d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def _mem_update(self, **kv):
+        if not self.memory:
+            return
+        d = self._mem()
+        d.update(kv)
+        try:
+            tmp = f"{self.memory}.tmp"
+            with open(tmp, "w") as f:
+                json.dump(d, f)
+            os.replace(tmp, self.memory)
+        except OSError:
+            pass
+
+    def _remembered(self):
+        """(name, when) of the audio system that last answered over CEC, or None."""
+        d = self._mem()
+        try:
             if time.time() - float(d["at"]) < REMEMBER_S:
                 return d.get("device") or "Audio system", float(d["at"])
-        except (OSError, ValueError, KeyError, TypeError):
+        except (KeyError, TypeError, ValueError):
             pass
         return None
 
     def _remember(self):
-        if not self.memory:
+        self._mem_update(device=self.device, at=time.time())
+
+    def pi_output(self):
+        """The Pi's current audio output (PipeWire node name), or None."""
+        if self.mock:
+            return "mock-hdmi"
+        m = re.search(r'node\.name = "([^"]+)"', self._wpctl("inspect", "@DEFAULT_AUDIO_SINK@")[1])
+        return m.group(1) if m else None
+
+    def _first_use(self):
+        """A Pi audio output Lantern hasn't seen before starts at 100%, unmuted
+        (PipeWire starts new outputs lower, often at 40-50%). After that its
+        level is the user's."""
+        name = self.pi_output()
+        if not name:
             return
-        try:
-            tmp = f"{self.memory}.tmp"
-            with open(tmp, "w") as f:
-                json.dump({"device": self.device, "at": time.time()}, f)
-            os.replace(tmp, self.memory)
-        except OSError:
-            pass
+        seen = self._mem().get("pi_outputs", [])
+        if name in seen:
+            return
+        before = self.pi_get()
+        self.pi_set(100)
+        self.pi_mute(False)
+        self._mem_update(pi_outputs=(seen + [name])[-10:])
+        self.log(f"volume: new Pi audio output {name}: set to 100%"
+                 + (f" (was {before[0]}%{' muted' if before[1] else ''})" if before else ""))
 
     # ------------------------------------------------------------ worker
     def _publish(self, source):
