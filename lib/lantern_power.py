@@ -46,6 +46,10 @@ class Power:
     def __init__(self, hub, cec, state_dir, settings, log=print):
         self.hub = hub
         self.cec = cec
+        try:
+            cec.on_tv_chose_us = self.tv_chose_lantern  # wakes the screen, sends nothing
+        except AttributeError:
+            pass
         self.settings = settings          # () -> dict of current settings
         self.log = log
         self.mode_file = Path(state_dir) / "mode"
@@ -182,6 +186,15 @@ class Power:
             self._set_state("awake", reason)
             return was
 
+    def tv_chose_lantern(self):
+        """The TV announced it switched to Lantern's input: someone used the
+        TV's own remote or menu. Show Lantern; send nothing (the TV is already
+        on and showing it)."""
+        with self.lock:
+            if self.state == "awake":
+                return
+            self.wake("the TV switched to Lantern's input", switch_input=False, trigger="tv")
+
     def sleep(self, reason="", tv=True):
         with self.lock:
             if self.mode == "stream" and reason != "timer":
@@ -234,10 +247,15 @@ class Power:
         source: "pad" (a controller) or "remote" (the TV remote over HDMI-CEC)."""
         with self.lock:
             if down and source == "remote" and self.state != "awake":
-                # The TV or soundbar remote never wakes Lantern: turning the TV
-                # on with its own remote is the TV's business. Swallow it.
+                # The TV or soundbar remote never turns the TV on or switches it:
+                # that's the TV's business. While asleep its keys wake only the
+                # screen, and only when the TV says it's on and showing Lantern.
                 if self.state == "asleep":
-                    self.log(f"power: asleep; ignored TV remote key {button} (not a wake trigger)")
+                    if self._input_known() is True:
+                        self.wake(f"TV remote: {button} (the TV is on and showing Lantern)",
+                                  switch_input=False, trigger="remote")
+                    else:
+                        self.log(f"power: asleep; ignored TV remote key {button} (not a wake trigger)")
                     self.swallowed.add(button)
                     return False
             if down:
@@ -290,13 +308,16 @@ class Power:
                 return
             # Controller presses are handled (and swallowed) in gate(); keyboard
             # keys reach the UI directly, so wake here. The TV or soundbar remote
-            # never wakes Lantern from sleep (its keys can come from the TV or
-            # soundbar itself); in the screensaver it only dismisses it.
+            # wakes Lantern from sleep only when the TV says it's on and showing
+            # Lantern, and never sends anything; in the screensaver it dismisses it.
             if kind == "keyboard":
                 self.wake(f"keyboard input" + (f": {button}" if button else ""),
                           switch_input=self.state == "asleep", trigger="press")
             elif kind == "remote":
-                if self.state == "asleep":
+                if self.state == "asleep" and self._input_known() is True:
+                    self.wake("TV remote input" + (f": {button}" if button else "") +
+                              " (the TV is on and showing Lantern)", switch_input=False, trigger="remote")
+                elif self.state == "asleep":
                     self.log(f"power: asleep; ignored TV remote key{' ' + str(button) if button else ''} "
                              "(not a wake trigger)")
                 else:

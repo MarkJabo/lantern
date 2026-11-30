@@ -42,6 +42,7 @@ class CEC:
         self.tv_said = None
         self.asked_at = -1e9             # monotonic time Lantern last asked "who's on screen?"
         self.listening = False
+        self.on_tv_chose_us = None  # () -> None: the TV switched to Lantern's input
 
     # ------------------------------------------------------------ helpers
     def _run(self, *args, timeout=6):
@@ -214,6 +215,8 @@ class CEC:
                 # source only. (An acknowledgement: it turns nothing on and
                 # switches nothing; the TV already did.)
                 self._announce("the TV chose Lantern's input")
+            if op in (0x86, 0x80, 0x81) and phys == self.phys and self.on_tv_chose_us:
+                self.on_tv_chose_us()
             return
         if op == 0x85 and init != 8:  # REQUEST_ACTIVE_SOURCE from someone else
             if self.active_phys == self.phys and self.tv_power != "standby":

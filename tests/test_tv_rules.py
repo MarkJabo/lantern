@@ -211,6 +211,41 @@ class Wakes(unittest.TestCase):
         r.settle()
         self.assertEqual((r.p.state, r.cec.ons), ("asleep", []))
 
+    def test_tv_remote_wakes_the_screen_when_the_tv_shows_lantern(self):
+        # Someone turned the TV on with its remote and it's on Lantern's input:
+        # the keys wake Lantern's screen, and nothing is sent to the TV.
+        r = asleep_rig()
+        r.cec.known = True
+        self.assertFalse(r.p.gate("a", True, source="remote"))  # this key only wakes
+        r.settle()
+        self.assertEqual((r.p.state, r.cec.ons), ("awake", []))
+
+    def test_tv_remote_key_with_the_tv_elsewhere_still_sleeps(self):
+        r = asleep_rig()
+        r.cec.known = False
+        r.p.gate("a", True, source="remote")
+        r.p.on_activity("remote", "KEY_UP")
+        r.settle()
+        self.assertEqual((r.p.state, r.cec.ons), ("asleep", []))
+
+    def test_tv_switching_to_lantern_wakes_without_sending_anything(self):
+        r = asleep_rig()
+        r.p.tv_chose_lantern()
+        r.settle()
+        self.assertEqual((r.p.state, r.cec.ons, r.cec.offs), ("awake", [], []))
+
+    def test_tv_switching_to_lantern_through_cec(self):
+        import lantern_cec
+        c = lantern_cec.CEC(log=lambda m: None)
+        c.phys, c.tv_power = "2.0.0.0", "on"
+        c._announce = lambda why: None
+        woke = []
+        c.on_tv_chose_us = lambda: woke.append(1)
+        c.heard(bytes([0x0F, 0x86, 0x30, 0x00]), now=10)  # another input
+        self.assertEqual(woke, [])
+        c.heard(bytes([0x0F, 0x86, 0x20, 0x00]), now=20)  # Lantern's
+        self.assertEqual(woke, [1])
+
     def test_tv_remote_still_dismisses_the_screensaver(self):
         r = Rig()
         r.p._set_state("screensaver", "test")
