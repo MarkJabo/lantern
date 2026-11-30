@@ -94,6 +94,10 @@ def takes_dolby(tv):
 
 # ---------------------------------------------------------------- Dolby Digital
 DD_PCM = "lantern_dd"
+# ALSA's own 5.1 channel order, which the a52 encoder expects. (WAV, ffmpeg and
+# PipeWire put center and subwoofer third and fourth; SDL reorders for ALSA
+# itself, so Moonlight's game sound arrives in this order.)
+ALSA_ORDER_51 = ["FL", "FR", "RL", "RR", "FC", "LFE"]
 ALSA_CONF = "/usr/share/alsa/alsa.conf"
 
 
@@ -199,11 +203,13 @@ def restore_released():
     return True
 
 
-def tone(layout, channel, seconds=1.0, lead=0.0):
+def tone(layout, channel, seconds=1.0, lead=0.0, order=None):
     """A WAV (bytes) with a tone on one channel of the layout and silence on
     the others: 440 Hz for speakers, 50 Hz for the subwoofer, with soft edges.
-    lead: seconds of silence first (a sound system locking onto Dolby Digital)."""
-    chans = LAYOUTS[layout]
+    lead: seconds of silence first (a sound system locking onto Dolby Digital).
+    order: the channel order of the samples (default: the layout's, which is
+    PipeWire's and WAV's; ALSA devices want ALSA_ORDER)."""
+    chans = order or LAYOUTS[layout]
     idx = chans.index(channel)
     freq = 50.0 if channel == "LFE" else 440.0
     n, fade, skip = int(RATE * seconds), int(RATE * 0.05), int(RATE * lead)
@@ -261,7 +267,7 @@ class Speakers:
     def _play_dolby(self, channel, card):
         fd, path = tempfile.mkstemp(suffix=".wav")
         with os.fdopen(fd, "wb") as f:
-            f.write(tone("5.1", channel, lead=0.8))
+            f.write(tone("5.1", channel, lead=0.8, order=ALSA_ORDER_51))
         try:
             with CardHold(card):
                 r = subprocess.run(["aplay", "-q", "-D", DD_PCM, path], env=dd_env(card),

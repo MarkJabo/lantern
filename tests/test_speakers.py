@@ -84,6 +84,13 @@ class DolbyDigital(unittest.TestCase):
         self.assertIn('slavepcm "hdmi:CARD=1,AES0=0x06"', conf)  # marked as not plain audio
         self.assertIn("type plug", conf)  # any format and access from the game
 
+    def test_alsa_order_for_the_encoder(self):
+        # ALSA 5.1: FL FR RL RR FC LFE. Center is the fifth channel, rear left the third.
+        for ch, slot in (("FC", 4), ("RL", 2), ("LFE", 5)):
+            wav = ls.tone("5.1", ch, seconds=0.05, order=ls.ALSA_ORDER_51)
+            samples = struct.unpack_from(f"<{(len(wav) - 44) // 2}h", wav, 44)
+            self.assertEqual({i % 6 for i, v in enumerate(samples) if v}, {slot}, ch)
+
     def test_lead_in_is_silent(self):
         wav = ls.tone("5.1", "RL", seconds=0.1, lead=0.5)
         samples = struct.unpack_from(f"<{(len(wav) - 44) // 2}h", wav, 44)
