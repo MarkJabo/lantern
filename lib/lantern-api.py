@@ -1384,11 +1384,25 @@ else:
     BT = lantern_bt.BlueZ(hub, INPUT, log=log)
 
 
+def unblock_adapter(name):
+    """Before Lantern powers an adapter on: clear a leftover rfkill soft block
+    (systemd-rfkill restores one on every plug-in), directly or through root."""
+    try:
+        r = lantern_hci.unblock(name)
+    except OSError:
+        code, out = run(["sudo", "-n", PRIV, "bt-unblock", name], timeout=10)
+        r = out.strip().splitlines()[-1] if code == 0 and out.strip() else f"couldn't unblock ({code})"
+    if r != "not blocked":
+        log(f"bluetooth: {name} was blocked by rfkill: {r}")
+    return r
+
+
 def start_bluetooth():
     global BT
     if MOCK:
         return
     BT.prefer = load_state().get("bt_adapter", "builtin")
+    BT.unblock = unblock_adapter
     if not BT.start():
         log(f"bluetooth: {BT.error}; falling back to bluetoothctl")
         BT = lantern_bt.BluetoothCtl(hub, INPUT, log=log)

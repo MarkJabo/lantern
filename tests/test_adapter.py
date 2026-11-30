@@ -39,5 +39,44 @@ class ChooseAdapter(unittest.TestCase):
         self.assertIsNone(choose_adapter([], BUS, "usb")[0])
 
 
+class Rfkill(unittest.TestCase):
+    """systemd-rfkill restores a saved block on every plug-in: Lantern clears
+    the soft block of the adapter it's about to power on, never a hard one."""
+
+    def rig(self, soft, hard, index=3):
+        import tempfile
+        root = Path(tempfile.mkdtemp())
+        sw = root / "class/bluetooth/hci1/rfkill3"
+        sw.mkdir(parents=True)
+        for f, v in (("index", index), ("soft", soft), ("hard", hard)):
+            (sw / f).write_text(f"{v}\n")
+        dev = root / "rfkill"
+        dev.write_bytes(b"")
+        return root, dev
+
+    def test_soft_block_is_cleared(self):
+        import lantern_hci
+        root, dev = self.rig(1, 0)
+        self.assertEqual(lantern_hci.unblock("hci1", str(root), str(dev)), "unblocked")
+        # struct rfkill_event: idx 3, type all, op change, soft 0, hard 0
+        self.assertEqual(dev.read_bytes(), bytes([3, 0, 0, 0, 0, 2, 0, 0]))
+
+    def test_not_blocked_writes_nothing(self):
+        import lantern_hci
+        root, dev = self.rig(0, 0)
+        self.assertEqual(lantern_hci.unblock("hci1", str(root), str(dev)), "not blocked")
+        self.assertEqual(dev.read_bytes(), b"")
+
+    def test_hard_block_is_left_alone(self):
+        import lantern_hci
+        root, dev = self.rig(1, 1)
+        self.assertEqual(lantern_hci.unblock("hci1", str(root), str(dev)), "hard blocked")
+        self.assertEqual(dev.read_bytes(), b"")
+
+    def test_adapter_without_a_switch(self):
+        import lantern_hci
+        self.assertEqual(lantern_hci.unblock("hci9", "/nonexistent"), "not blocked")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -358,6 +358,7 @@ class BlueZ:
         self.seen = {}              # mac -> [first, last, count] heard while discovering
         self.prefer = "builtin"     # "usb": use a USB adapter when one is working
         self.adapter_why = ""
+        self.unblock = None         # ("hci1") -> result: clears a leftover rfkill block before power-on
         self.started_at = time.time()  # devices never heard since then count as last seen now
         self.recently_paired = {}   # mac -> last time BlueZ had it paired or connected
         self.fails = {}             # mac -> consecutive failed automatic pairings
@@ -457,6 +458,12 @@ class BlueZ:
         return "other"
 
     def _set_powered(self, path, on):
+        if on and self.unblock:
+            try:
+                if self.unblock(path.rsplit("/", 1)[-1]) == "unblocked":
+                    time.sleep(0.5)  # bluetoothd picks up the rfkill change
+            except Exception as e:
+                self.log(f"bluetooth: couldn't clear the rfkill block on {path.rsplit('/', 1)[-1]}: {e}")
         try:
             self.bus.get_object(BLUEZ, path).Set(ADAPTER, "Powered", dbus.Boolean(on), dbus_interface=PROPS,
                                                  timeout=8)

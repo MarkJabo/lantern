@@ -174,6 +174,44 @@ def adapters(sys_root="/sys"):
     return out
 
 
+# ------------------------------------------------------------------ rfkill
+# systemd-rfkill saves each radio's block state per port and restores it when
+# the radio appears, so an adapter that was blocked once comes back blocked on
+# every plug-in, and BlueZ won't power a blocked adapter. Before Lantern powers
+# an adapter on, it clears that adapter's soft block (never a hard block: that's
+# a physical switch). logind lets the user at the Pi's screen write /dev/rfkill.
+RFKILL_EVENT = struct.Struct("=IBBBB")  # idx, type, op, soft, hard
+RFKILL_OP_CHANGE = 2
+
+
+def rfkill_state(name, sys_root="/sys"):
+    """{"index", "soft", "hard"} for an adapter's rfkill switch, or None."""
+    from pathlib import Path
+    for sw in sorted(Path(sys_root, "class/bluetooth", name).glob("rfkill*")):
+        try:
+            rd = lambda f: int((sw / f).read_text().strip())  # noqa: E731
+            return {"index": rd("index"), "soft": bool(rd("soft")), "hard": bool(rd("hard"))}
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def unblock(name, sys_root="/sys", dev="/dev/rfkill"):
+    """Clear an adapter's soft block: "unblocked", "not blocked" or "hard blocked".
+    Raises OSError when /dev/rfkill can't be written."""
+    st = rfkill_state(name, sys_root)
+    if not st or not (st["soft"] or st["hard"]):
+        return "not blocked"
+    if st["hard"]:
+        return "hard blocked"
+    fd = os.open(dev, os.O_WRONLY)
+    try:
+        os.write(fd, RFKILL_EVENT.pack(st["index"], 0, RFKILL_OP_CHANGE, 0, 0))
+    finally:
+        os.close(fd)
+    return "unblocked"
+
+
 # ------------------------------------------------------------------ sniff mode
 # A classic Bluetooth link can drop into sniff mode, a power-saving schedule
 # where the two radios only meet every N slots (a DualSense asks for 67.5 ms).
@@ -251,11 +289,13 @@ def keep_active(mac, dev_id=0):
 if __name__ == "__main__":
     import re
     import sys
-    if len(sys.argv) == 3 and sys.argv[1] in ("active", "policy") and re.fullmatch(r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", sys.argv[2]):
+    if len(sys.argv) == 3 and sys.argv[1] == "unblock" and re.fullmatch(r"hci[0-9]+", sys.argv[2]):
+        print(unblock(sys.argv[2]))
+    elif len(sys.argv) == 3 and sys.argv[1] in ("active", "policy") and re.fullmatch(r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", sys.argv[2]):
         if sys.argv[1] == "active":
             print(keep_active(sys.argv[2]))
         else:
             print(link_policy(sys.argv[2]))
     else:
-        print("usage: lantern_hci.py active|policy AA:BB:CC:DD:EE:FF", file=sys.stderr)
+        print("usage: lantern_hci.py active|policy AA:BB:CC:DD:EE:FF | unblock hciN", file=sys.stderr)
         sys.exit(2)

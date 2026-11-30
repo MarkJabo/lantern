@@ -193,6 +193,16 @@ case "${1:-}" in
       echo "usage: lantern-priv bt-active AA:BB:CC:DD:EE:FF" >&2; exit 2
     fi
     ;;
+  bt-unblock)
+    # Clear a Bluetooth adapter's rfkill soft block (systemd-rfkill restores a
+    # saved block every time the adapter appears). For systems where the user
+    # can't write /dev/rfkill directly.
+    if [[ "${2:-}" =~ ^hci[0-9]+$ ]]; then
+      python3 -I /opt/lantern/lib/lantern_hci.py unblock "$2"
+    else
+      echo "usage: lantern-priv bt-unblock hciN" >&2; exit 2
+    fi
+    ;;
   update)
     if [ "${2:-}" = "--now" ]; then
       do_update
@@ -214,7 +224,7 @@ case "${1:-}" in
     echo "Update started. Progress: $LOG"
     ;;
   *)
-    echo "usage: lantern-priv desktop|launcher|shell|reboot|poweroff|update|hid-reprobe|wifi|bt-onboard|bt-active" >&2
+    echo "usage: lantern-priv desktop|launcher|shell|reboot|poweroff|update|hid-reprobe|wifi|bt-onboard|bt-active|bt-unblock" >&2
     exit 2
     ;;
 esac
