@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Run Moonlight with its 5.1 sound sent to the TV as Dolby Digital.
+
+usage: lantern-surround --card N -- COMMAND [ARGS...]
+       lantern-surround --restore
+
+For TVs and sound systems that take surround only as Dolby Digital (see
+lantern_speakers). PipeWire gives up the HDMI card for the length of the
+game; Moonlight's SDL plays straight to ALSA's a52 encoder, which sends a
+Dolby Digital bitstream over HDMI. Every channel goes to the same speaker it
+came from: no upmixing, remapping or virtual surround. If the encoder doesn't
+open, the game plays as usual (PipeWire, PCM) instead of silently.
+
+--restore gives PipeWire its card back if a previous run died before it could
+(the session runs it after Moonlight exits).
+"""
+
+import os
+import signal
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import lantern_speakers as ls  # noqa: E402
+
+
+def say(msg):
+    print(f"lantern-surround: {msg}", file=sys.stderr, flush=True)
+
+
+def main(argv):
+    if argv == ["--restore"]:
+        if ls.restore_released():
+            say("gave the HDMI card back to PipeWire")
+        return 0
+    if len(argv) < 4 or argv[0] != "--card" or argv[2] != "--":
+        print(__doc__, file=sys.stderr)
+        return 2
+    card, cmd = int(argv[1]), argv[3:]
+    hold = ls.CardHold(card)
+    env = dict(os.environ)
+    if hold.acquire():
+        dd = ls.dd_env(card)
+        # A second of silence: checks the encoder opens, and lets the TV or
+        # sound system switch to Dolby Digital before the game's first sound.
+        try:
+            ok = subprocess.run(["aplay", "-q", "-D", ls.DD_PCM, "-t", "raw", "-f", "S16_LE", "-c", "6",
+                                 "-r", "48000", "-d", "1", "/dev/zero"],
+                                env=dd, capture_output=True, text=True, timeout=10)
+            opened = ok.returncode == 0
+            err = ok.stderr.strip()[-200:]
+        except (OSError, subprocess.TimeoutExpired) as e:
+            opened, err = False, str(e)
+        if opened:
+            env = dict(dd, SDL_AUDIODRIVER="alsa", AUDIODEV=ls.DD_PCM)
+            say(f"5.1 to the TV as Dolby Digital (card {card}, 640 kbps)")
+        else:
+            hold.release()
+            say(f"Dolby Digital didn't open ({err or 'no reason given'}); playing PCM as usual")
+    else:
+        say("couldn't find the HDMI card in PipeWire; playing PCM as usual")
+    child = subprocess.Popen(cmd, env=env)
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, lambda s, _f: child.send_signal(s))
+    try:
+        return child.wait()
+    finally:
+        hold.release()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

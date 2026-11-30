@@ -114,6 +114,11 @@ SETTINGS_SCHEMA = [
      "flag": "--hdr", "noflag": "--no-hdr"},
     {"group": "Audio", "key": "audio", "label": "Audio channels", "type": "choice",
      "options": ["stereo", "5.1-surround", "7.1-surround"], "default": "5.1-surround", "flag": "--audio-config"},
+    {"group": "Audio", "key": "surround_format", "label": "Surround to the TV", "type": "choice",
+     "options": ["pcm", "dolby"], "default": "pcm", "labels": {"pcm": "Stereo mix", "dolby": "Dolby Digital 5.1"},
+     "hint": "Dolby Digital 5.1: the Pi encodes a game's 5.1 sound so a TV or sound system that takes surround "
+             "only as Dolby Digital plays every speaker. Stereo mix: plain PCM, mixed down to stereo when the TV "
+             "takes only stereo."},
     {"group": "Audio", "key": "audio_on_host", "label": "Also play sound on the PC", "type": "bool",
      "default": False, "flag": "--audio-on-host", "noflag": "--no-audio-on-host"},
     {"group": "Input", "key": "multi_controller", "label": "Multiple controllers", "type": "bool",
@@ -1444,6 +1449,19 @@ def bt_signal():
 
 
 SPEAKERS = lantern_speakers.Speakers(log=log, mock=MOCK)
+
+
+def dolby_card(settings):
+    """The ALSA card to send this stream's 5.1 to as Dolby Digital, or None
+    (PCM as usual: the setting is off, the stream is stereo, or the TV doesn't
+    list Dolby Digital 5.1)."""
+    if MOCK or settings.get("surround_format") != "dolby" or settings.get("audio") == "stereo":
+        return None
+    tv = lantern_speakers.tv_audio()
+    if not lantern_speakers.takes_dolby(tv) or tv.get("card") is None:
+        log("audio: Dolby Digital 5.1 is on, but the TV doesn't list it; sending PCM")
+        return None
+    return tv["card"]
 AUDIO_LAYOUT = {"stereo": "stereo", "5.1-surround": "5.1", "7.1-surround": "7.1"}
 
 
@@ -1456,9 +1474,12 @@ def speaker_info():
         tv = lantern_speakers.tv_audio()
         m = re.search(r'audio\.channels = "(\d+)"', VOLUME._wpctl("inspect", "@DEFAULT_AUDIO_SINK@")[1])
         out = int(m.group(1)) if m else None
+    st = load_settings()
+    takes = lantern_speakers.takes_dolby(tv)
     return {"layouts": {k: lantern_speakers.names(k) for k in lantern_speakers.LAYOUTS},
-            "default": AUDIO_LAYOUT.get(load_settings().get("audio"), "stereo"),
-            "tv": tv, "output_channels": out}
+            "default": AUDIO_LAYOUT.get(st.get("audio"), "stereo"),
+            "tv": tv, "output_channels": out, "takes_dolby": takes,
+            "dolby": takes and st.get("surround_format") == "dolby"}
 
 
 _CHIP = {}  # adapter index -> chip manufacturer (Bluetooth SIG company ID)
@@ -1910,9 +1931,15 @@ class Handler(BaseHTTPRequestHandler):
                     ok, msg = quit_app(b["address"])
                     if not ok:
                         return self.send_json({"error": msg}, 502)
+                dd_card = dolby_card(settings)
+                if dd_card is not None:
+                    settings["audio"] = "5.1-surround"  # Dolby Digital carries up to 5.1
                 if not running or running["name"] != b["app"]:
                     prelaunch(b["address"], b["app"], settings)
                 argv = [MOONLIGHT, "stream", *stream_flags(settings), b["address"], b["app"]]
+                if dd_card is not None:
+                    argv = ["python3", str(Path(__file__).resolve().parent / "lantern-surround"),
+                            "--card", str(dd_card), "--", *argv]
                 hand_off("stream", argv)
                 try:
                     LIBRARY.record_play(host_key(b["address"]), str(b["app"]))
@@ -2089,8 +2116,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/audio/tone":
                 if POWER.mode == "stream":
                     return self.send_json({"error": "Not during a game"}, 409)
+                card = dolby_card(dict(load_settings(), audio="5.1-surround")) if b.get("layout") == "5.1" else None
                 try:
-                    played = SPEAKERS.play(b.get("layout", ""), b.get("channel", ""))
+                    played =SPEAKERS.play(b.get("layout", ""), b.get("channel", ""), dolby_card=card)
                 except ValueError as e:
                     return self.send_json({"error": str(e)}, 400)
                 return self.send_json({"ok": played, "busy": not played})

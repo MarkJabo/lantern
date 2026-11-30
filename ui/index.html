@@ -185,8 +185,7 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 .rows-view { flex: 1; min-height: 0; overflow: hidden; margin: -.4rem -4rem 1.2rem; padding: .4rem 4rem 0; }
 .rows { transition: transform .3s var(--ease); will-change: transform; }
 .rowlabel { font-size: 1rem; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: var(--dim); margin-top: .4rem; }
-.srow.genre .shelf-wrap { margin-top: -.8rem; }
-.srow.genre .shelf { padding: 2.1rem 0 1.6rem; }  /* room for the focused tile to lift */
+.srow.genre .shelf { padding: 2.2rem 0 1.6rem; }  /* room for the focused tile to lift below its title */
 .tile .badge { font-size: .75rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
   padding: .25rem .55rem; border-radius: .4rem; background: rgba(12,10,15,.7); color: var(--amber-hot); }
 .tile:focus { transform: translateY(-.8rem) scale(1.06); box-shadow: 0 0 0 .22rem var(--amber), 0 1.4rem 2.6rem rgba(0,0,0,.55); }
@@ -868,6 +867,7 @@ function cycleTab(delta) {
   const tabs = $$(".tab");
   const i = tabs.findIndex(t => t.classList.contains("active"));
   const next = tabs[(i + delta + tabs.length) % tabs.length];
+  Sound.play("move");
   showPage(next.dataset.page); focusEl(next);
 }
 
@@ -2131,7 +2131,8 @@ async function renderNetwork() {
 // ---------- Settings
 function fmtSetting(s, v) {
   if (s.type === "bool") return `<span class="toggle ${v ? "on" : ""}"></span>`;
-  if (s.key === "resolution") v = RES_SHORT[v] || v;
+  if (s.labels && s.labels[v]) v = s.labels[v];
+  else if (s.key === "resolution") v = RES_SHORT[v] || v;
   else if (s.key === "codec" && v === "auto") v = "Automatic";
   else if (s.key === "sort") v = SORT_LABELS[v] || v;
   else if (s.key === "sound_style") v = SOUND_STYLES[v] || v;
@@ -2589,8 +2590,13 @@ async function openSpeakerTest() {
     const tv = info.tv;
     if (tv) parts.push(`${tv.name || "Your TV"} accepts ${tv.pcm_channels > 2 ? `${tv.pcm_channels}-channel` : "stereo"} PCM` +
       (tv.formats.length ? `, and ${tv.formats.map(fmt).join(", ")} as compressed audio.` : "."));
-    if (info.output_channels === 2 && layout !== "stereo")
-      parts.push("The Pi's output is stereo, so the center plays from both sides, the surround speakers from the left or right, and the subwoofer may be silent. Surround from games is mixed down the same way.");
+    if (info.dolby && layout === "5.1")
+      parts.push("Played as Dolby Digital 5.1, the way games are: each speaker should play on its own. The first tone takes a moment while the sound system switches to Dolby Digital.");
+    else if (info.output_channels === 2 && layout !== "stereo") {
+      parts.push(info.dolby ? "Dolby Digital carries 5.1, so 7.1 plays as a stereo mix here." :
+        "The Pi's output is stereo, so the center plays from both sides, the surround speakers from the left or right, and the subwoofer may be silent. Surround from games is mixed down the same way.");
+      if (info.takes_dolby && !info.dolby) parts.push("For real surround, set Surround to the TV to Dolby Digital 5.1 (Settings, Audio).");
+    }
     return parts.join(" ");
   };
   const paint = () => {

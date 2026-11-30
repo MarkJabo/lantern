@@ -151,6 +151,9 @@ PY
         QT_QUICK_CONTROLS_CONF="$HERE/moonlight-controls.conf" QT_QUICK_CONTROLS_MATERIAL_ACCENT="#F5B75C" \
         "${argv[@]}" >>"$STATE/moonlight.log" 2>&1
       log "moonlight exited ($?)"
+      # Dolby Digital games take the HDMI card from PipeWire (lantern-surround);
+      # if that run died before giving it back, give it back now.
+      python3 "$HERE/lantern-surround" --restore >>"$STATE/session.log" 2>&1 || true
       show_splash
       ;;
     desktop|shell|reboot|poweroff)

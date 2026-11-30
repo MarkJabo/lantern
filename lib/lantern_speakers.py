@@ -8,10 +8,19 @@ compressed surround formats. When the TV takes only stereo PCM, the Pi's
 output is stereo and PipeWire mixes a 5.1 or 7.1 sound down to it, so every
 speaker in the test (and every channel of a game's surround) comes out of the
 left and right.
+
+Dolby Digital: many TVs and sound systems take 5.1 only as Dolby Digital (the
+ELD lists it as AC-3 with 6 channels). Then Lantern can encode 5.1 on the Pi
+with ALSA's a52 plugin (ffmpeg's AC-3 encoder) and send it over HDMI as a
+bitstream, which the sound system decodes speaker by speaker. The encode is
+channel for channel: no upmixing, remapping or virtual surround. ALSA needs the
+HDMI device to itself for that, so PipeWire's card is turned off meanwhile and
+turned back on after (CardHold).
 """
 
 import array
 import glob
+import json
 import math
 import os
 import re
@@ -72,21 +81,136 @@ def tv_audio(root="/proc/asound"):
         except OSError:
             continue
         if info:
+            m = re.search(r"card(\d+)/eld", path)
+            info["card"] = int(m.group(1)) if m else None
             return info
     return None
 
 
-def tone(layout, channel, seconds=1.0):
+def takes_dolby(tv):
+    """The TV or sound system accepts Dolby Digital 5.1."""
+    return bool(tv) and any(n == "Dolby Digital" and c >= 6 for n, c in tv.get("formats", []))
+
+
+# ---------------------------------------------------------------- Dolby Digital
+DD_PCM = "lantern_dd"
+ALSA_CONF = "/usr/share/alsa/alsa.conf"
+
+
+def alsa_conf(card):
+    """An ALSA device that takes any 5.1 PCM (plug) and sends it to the card's
+    HDMI output as a Dolby Digital bitstream (a52 at 640 kbps; AES0 0x06 marks
+    the data as not plain audio)."""
+    return (f"pcm.{DD_PCM} {{\n\ttype plug\n\tslave.pcm {{\n\t\ttype a52\n\t\tcard {int(card)}\n"
+            f"\t\tbitrate 640\n\t\tchannels 6\n\t\tslavepcm \"hdmi:CARD={int(card)},AES0=0x06\"\n\t}}\n}}\n")
+
+
+def runtime_dir():
+    return os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+
+
+def dd_env(card):
+    """Environment for a program to play 5.1 through the Dolby Digital device."""
+    conf = os.path.join(runtime_dir(), "lantern-dd.conf")
+    with open(conf, "w") as f:
+        f.write(alsa_conf(card))
+    return dict(os.environ, ALSA_CONFIG_PATH=f"{ALSA_CONF}:{conf}")
+
+
+def _pw_env():
+    return dict(os.environ, XDG_RUNTIME_DIR=runtime_dir())
+
+
+def pw_card(card):
+    """(device id, active profile index, "off" profile index) of PipeWire's
+    device for an ALSA card, or None."""
+    try:
+        out = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=8, env=_pw_env()).stdout
+        objs = json.loads(out or "[]")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    for o in objs:
+        info = o.get("info") or {}
+        if o.get("type") == "PipeWire:Interface:Device" and \
+                str((info.get("props") or {}).get("api.alsa.card")) == str(card):
+            params = info.get("params") or {}
+            active = (params.get("Profile") or [{}])[0].get("index")
+            off = next((x.get("index") for x in params.get("EnumProfile") or [] if x.get("name") == "off"), 0)
+            return o["id"], active, off
+    return None
+
+
+def _set_profile(dev, index):
+    subprocess.run(["wpctl", "set-profile", str(dev), str(index)], capture_output=True, timeout=8, env=_pw_env())
+
+
+MARKER = "lantern-hdmi-released"
+
+
+class CardHold:
+    """Take an ALSA card from PipeWire (profile off) and give it back. A marker
+    file records what to restore, so if this process dies, the next one (the
+    session, after Moonlight exits) gives the card back (restore_released)."""
+
+    def __init__(self, card):
+        self.card = card
+        self.held = None
+
+    def acquire(self):
+        found = pw_card(self.card)
+        if not found:
+            return False
+        dev, active, off = found
+        if active is not None and active != off:
+            with open(os.path.join(runtime_dir(), MARKER), "w") as f:
+                f.write(f"{dev} {active}\n")
+            _set_profile(dev, off)
+            self.held = (dev, active)
+            import time
+            time.sleep(0.5)  # PipeWire closes the device
+        return True
+
+    def release(self):
+        if self.held:
+            _set_profile(*self.held)
+            self.held = None
+            try:
+                os.unlink(os.path.join(runtime_dir(), MARKER))
+            except OSError:
+                pass
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+
+
+def restore_released():
+    """Give PipeWire back a card a Dolby Digital session left turned off."""
+    path = os.path.join(runtime_dir(), MARKER)
+    try:
+        dev, active = open(path).read().split()[:2]
+    except (OSError, ValueError):
+        return False
+    _set_profile(dev, active)
+    os.unlink(path)
+    return True
+
+
+def tone(layout, channel, seconds=1.0, lead=0.0):
     """A WAV (bytes) with a tone on one channel of the layout and silence on
-    the others: 440 Hz for speakers, 50 Hz for the subwoofer, with soft edges."""
+    the others: 440 Hz for speakers, 50 Hz for the subwoofer, with soft edges.
+    lead: seconds of silence first (a sound system locking onto Dolby Digital)."""
     chans = LAYOUTS[layout]
     idx = chans.index(channel)
     freq = 50.0 if channel == "LFE" else 440.0
-    n, fade = int(RATE * seconds), int(RATE * 0.05)
-    data = array.array("h", bytes(2 * n * len(chans)))
+    n, fade, skip = int(RATE * seconds), int(RATE * 0.05), int(RATE * lead)
+    data = array.array("h", bytes(2 * (n + skip) * len(chans)))
     for i in range(n):
         env = min(1.0, i / fade, (n - 1 - i) / fade)
-        data[i * len(chans) + idx] = int(0.4 * 32767 * env * math.sin(2 * math.pi * freq * i / RATE))
+        data[(skip + i) * len(chans) + idx] = int(0.4 * 32767 * env * math.sin(2 * math.pi * freq * i / RATE))
     raw = data.tobytes()  # little-endian on the Pi
     block = 2 * len(chans)
     hdr = b"RIFF" + (36 + len(raw)).to_bytes(4, "little") + b"WAVEfmt " + (16).to_bytes(4, "little")
@@ -101,8 +225,9 @@ class Speakers:
         self.mock = mock
         self.lock = threading.Lock()
 
-    def play(self, layout, channel):
-        """Play one speaker's tone; returns when it's done. False if busy."""
+    def play(self, layout, channel, dolby_card=None):
+        """Play one speaker's tone; returns when it's done. False if busy.
+        dolby_card: send 5.1 to that card as Dolby Digital, the way games go."""
         if layout not in LAYOUTS or channel not in LAYOUTS[layout]:
             raise ValueError("unknown speaker")
         if not self.lock.acquire(blocking=False):
@@ -112,6 +237,8 @@ class Speakers:
                 import time
                 time.sleep(1.0)
                 return True
+            if dolby_card is not None and layout == "5.1":
+                return self._play_dolby(channel, dolby_card)
             fd, path = tempfile.mkstemp(suffix=".wav")
             with os.fdopen(fd, "wb") as f:
                 f.write(tone(layout, channel))
@@ -130,3 +257,17 @@ class Speakers:
             return True
         finally:
             self.lock.release()
+
+    def _play_dolby(self, channel, card):
+        fd, path = tempfile.mkstemp(suffix=".wav")
+        with os.fdopen(fd, "wb") as f:
+            f.write(tone("5.1", channel, lead=0.8))
+        try:
+            with CardHold(card):
+                r = subprocess.run(["aplay", "-q", "-D", DD_PCM, path], env=dd_env(card),
+                                   capture_output=True, text=True, timeout=15)
+                if r.returncode:
+                    self.log(f"speakers: Dolby Digital: {r.stderr.strip()[-200:]}")
+        finally:
+            os.unlink(path)
+        return True

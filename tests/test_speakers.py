@@ -71,5 +71,48 @@ class Tone(unittest.TestCase):
             ls.Speakers(mock=True).play("5.1", "SL")  # no side speakers in 5.1
 
 
+class DolbyDigital(unittest.TestCase):
+    def test_takes_dolby(self):
+        self.assertTrue(ls.takes_dolby(ls.parse_eld(ELD_STEREO_TV)))
+        self.assertFalse(ls.takes_dolby(ls.parse_eld(ELD_RECEIVER)))  # DD+ only, no plain AC-3 listed
+        self.assertFalse(ls.takes_dolby(None))
+
+    def test_alsa_device_encodes_to_that_cards_hdmi(self):
+        conf = ls.alsa_conf(1)
+        self.assertIn("type a52", conf)
+        self.assertIn("channels 6", conf)
+        self.assertIn('slavepcm "hdmi:CARD=1,AES0=0x06"', conf)  # marked as not plain audio
+        self.assertIn("type plug", conf)  # any format and access from the game
+
+    def test_lead_in_is_silent(self):
+        wav = ls.tone("5.1", "RL", seconds=0.1, lead=0.5)
+        samples = struct.unpack_from(f"<{(len(wav) - 44) // 2}h", wav, 44)
+        first = int(ls.RATE * 0.5) * 6
+        self.assertFalse(any(samples[:first]))
+        self.assertEqual({i % 6 for i, v in enumerate(samples) if v}, {4})
+
+    def test_finds_pipewires_card_and_restores_it_after_a_crash(self):
+        import json
+        import tempfile
+        from unittest import mock
+        dump = json.dumps([{"id": 49, "type": "PipeWire:Interface:Device", "info": {
+            "props": {"api.alsa.card": "1"},
+            "params": {"Profile": [{"index": 1}], "EnumProfile": [{"index": 0, "name": "off"},
+                                                                  {"index": 1, "name": "output:hdmi-stereo"}]}}}])
+        calls = []
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.dict(ls.os.environ, {"XDG_RUNTIME_DIR": d}), \
+                mock.patch.object(ls.subprocess, "run", return_value=mock.Mock(stdout=dump)), \
+                mock.patch.object(ls, "_set_profile", lambda dev, idx: calls.append((str(dev), str(idx)))), \
+                mock.patch("time.sleep"):
+            self.assertEqual(ls.pw_card(1), (49, 1, 0))
+            hold = ls.CardHold(1)
+            hold.acquire()  # ...and the process dies here
+            self.assertEqual(calls, [("49", "0")])
+            self.assertTrue(ls.restore_released())  # the session gives the card back
+            self.assertEqual(calls[-1], ("49", "1"))
+            self.assertFalse(ls.restore_released())  # only once
+
+
 if __name__ == "__main__":
     unittest.main()
