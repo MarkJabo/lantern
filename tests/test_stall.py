@@ -167,6 +167,19 @@ class StallTest(unittest.TestCase):
         self.b._read_device("/dev/input/pad")
         self.assertEqual(self.hub.events, [("up", True), ("up", False)])
 
+    def test_press_and_release_in_one_read_is_a_tap(self):
+        # xpadneo sends the Xbox button's press and release back to back.
+        self.pad_dev.queue += [Ev(self.t, E.EV_KEY, E.BTN_MODE, 1), Ev(self.t, E.EV_SYN, E.SYN_REPORT),
+                               Ev(self.t, E.EV_KEY, E.BTN_MODE, 0), Ev(self.t, E.EV_SYN, E.SYN_REPORT)]
+        self.b._read_device("/dev/input/pad")
+        self.assertEqual(self.hub.events, [("home", True), ("home", False)])
+
+    def test_press_and_release_in_one_frame_is_a_tap(self):
+        self.pad_dev.queue += [Ev(self.t, E.EV_KEY, E.BTN_MODE, 1), Ev(self.t, E.EV_KEY, E.BTN_MODE, 0),
+                               Ev(self.t, E.EV_SYN, E.SYN_REPORT)]
+        self.b._read_device("/dev/input/pad")
+        self.assertEqual(self.hub.events, [("home", True), ("home", False)])
+
     def test_syn_dropped_resyncs_a_hat(self):
         self.pad_dev.abs[E.ABS_HAT0X] = 1
         self.pad_dev.queue += [Ev(self.t, E.EV_SYN, E.SYN_DROPPED), Ev(self.t, E.EV_SYN, E.SYN_REPORT)]

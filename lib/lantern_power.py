@@ -248,12 +248,17 @@ class Power:
                               trigger="press")
                     self.swallowed.add(button)
                     return False
-                if button == "home" and self.mode == "launcher" and self._input_known() is not True:
+                if button == "home" and self.mode == "launcher":
                     # The Home / PS / Xbox button brings Lantern to the screen
                     # unless the TV is known to show it already. When it isn't
                     # known (nothing announced since Lantern started), switch:
                     # if the TV already shows Lantern, that changes nothing.
-                    self.tv_on("Home button", "home")
+                    known = self._input_known()
+                    if known is True:
+                        self.log("power: Home button; the TV already shows Lantern, nothing sent")
+                    else:
+                        self.tv_on("Home button" + (" (TV input not known yet)" if known is None else
+                                                    " (TV on another input)"), "home")
                 return True
             if button in self.swallowed:
                 self.swallowed.discard(button)

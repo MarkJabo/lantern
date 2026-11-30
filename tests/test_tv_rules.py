@@ -293,6 +293,7 @@ class BridgeSource(unittest.TestCase):
     class Dev:
         def __init__(self, kind, held=()):
             self.kind, self.held = kind, set(held)
+            self.tapped, self.stalled = set(), False
 
         def buttons(self):
             return set(self.held)

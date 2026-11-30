@@ -128,6 +128,7 @@ class Device:
         self.family = VENDOR_FAMILY.get(dev.info.vendor, "xbox")
         self.battery_dir = _battery_dir(dev.path) if kind == "pad" else None
         self.held = set()  # (source, button)
+        self.tapped = set()    # buttons pressed since the last recompute (a press and release can share a frame)
         self.stalled = False   # its link went quiet: buttons count as released until reports flow again
         self.dropping = False  # after SYN_DROPPED, until the next SYN_REPORT
         self.group = InputBridge._group(dev)
@@ -432,11 +433,28 @@ class InputBridge:
 
     def _recompute(self):
         with self.lock:
-            now, from_pads = set(), set()
+            now, from_pads, taps = set(), set(), set()
             for d in self.devices.values():
                 now |= d.buttons()
                 if d.kind != "remote":
                     from_pads |= d.buttons()
+                    if not d.stalled:
+                        taps |= d.tapped
+                d.tapped = set()
+        # A button pressed and released within one frame: report the press
+        # (then the release below) instead of losing it.
+        for b in taps - now - self.state:
+            if self.paused:
+                if self.on_stream_press:
+                    try:
+                        self.on_stream_press(b)
+                    except Exception as e:
+                        self.log(f"input: stream press: {e!r}")
+                continue
+            if self.gate is None or self.gate(b, True, "pad"):
+                self.hub.publish("input", {"b": b, "down": True, "family": self.last_family})
+            if self.gate is None or self.gate(b, False, "pad"):
+                self.hub.publish("input", {"b": b, "down": False, "family": self.last_family})
         for b in BUTTONS:
             if (b in now) != (b in self.state):
                 down = b in now
@@ -501,6 +519,7 @@ class InputBridge:
             key = ("key", b)
             if ev.value:
                 d.held.add(key)
+                d.tapped.add(b)  # seen down in this frame, even if it's released before we look
             else:
                 d.held.discard(key)
             return True
@@ -732,6 +751,11 @@ class InputBridge:
                 if not d.live and ev.type in (E.EV_KEY, E.EV_ABS):
                     d.live = became_live = True
                 dirty |= self._handle(d, ev)
+                if dirty and ev.type == E.EV_SYN and ev.code == E.SYN_REPORT:
+                    # One frame at a time: a press and its release can arrive in one read
+                    # (xpadneo sends the Xbox button that way), and must not cancel out.
+                    self._recompute()
+                    dirty = False
             if d.stalled and d.kind == "pad":
                 d.stalled, resync = False, True  # its own events prove the link is back
             if resync and d.kind == "pad":
