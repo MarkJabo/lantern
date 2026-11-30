@@ -139,7 +139,14 @@ PY
       # of showing it on the launcher's 4K60 mode, where half the frames
       # would be dropped. It's Moonlight's default on KMS today; this keeps it
       # that way. Lantern caps the frame rate when the TV has no such mode.
-      env -u WAYLAND_DISPLAY -u DISPLAY MATCH_DISPLAY_MODE_TO_VIDEO=1 "${argv[@]}" >>"$STATE/moonlight.log" 2>&1
+      # SDL_JOYSTICK_HIDAPI_XBOX=0: Xbox controllers through their kernel driver
+      # (xpadneo for Bluetooth, xpad for USB), never SDL's HIDAPI drivers.
+      # Moonlight's udev rule opens xpadneo's raw HID device to users, and xpadneo
+      # reports the pad as an Xbox 360 controller, so SDL's HIDAPI Xbox 360
+      # driver would claim it, expect wired Xbox 360 reports and get no input.
+      # PlayStation controllers keep HIDAPI (adaptive triggers, rumble).
+      env -u WAYLAND_DISPLAY -u DISPLAY MATCH_DISPLAY_MODE_TO_VIDEO=1 SDL_JOYSTICK_HIDAPI_XBOX=0 \
+        "${argv[@]}" >>"$STATE/moonlight.log" 2>&1
       log "moonlight exited ($?)"
       show_splash
       ;;
