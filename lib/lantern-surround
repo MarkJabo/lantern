@@ -5,27 +5,91 @@ usage: lantern-surround --card N -- COMMAND [ARGS...]
        lantern-surround --restore
 
 For TVs and sound systems that take surround only as Dolby Digital (see
-lantern_speakers). PipeWire gives up the HDMI card for the length of the
-game; Moonlight's SDL plays straight to ALSA's a52 encoder, which sends a
-Dolby Digital bitstream over HDMI. Every channel goes to the same speaker it
-came from: no upmixing, remapping or virtual surround. If the encoder doesn't
-open, the game plays as usual (PipeWire, PCM) instead of silently.
+lantern_speakers). For the length of the game:
+
+  Moonlight (its usual PipeWire output)
+    -> a virtual 5.1 sink in PipeWire, "Dolby Digital 5.1" (pw-record)
+    -> ALSA's a52 encoder through aplay, with a 64 ms buffer
+    -> the HDMI card, as a Dolby Digital bitstream
+
+PipeWire gives up the HDMI card meanwhile (ALSA needs it to itself) and gets
+it back after. Moonlight plays to PipeWire as always: handing its small (15 ms)
+buffers straight to the encoder left the HDMI output running dry. Every
+channel goes to the speaker it came from: no upmixing, remapping or virtual
+surround. If the pipeline doesn't start, the game plays as usual (PCM).
 
 --restore gives PipeWire its card back if a previous run died before it could
 (the session runs it after Moonlight exits).
 """
 
+import json
 import os
 import signal
 import subprocess
 import sys
+import tempfile
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import lantern_speakers as ls  # noqa: E402
 
+SINK = "lantern_dd"
+BUFFER_US = 64000   # two Dolby Digital frames: room for PipeWire's timing next to the HDMI clock
+PERIOD_US = 16000
+
 
 def say(msg):
     print(f"lantern-surround: {msg}", file=sys.stderr, flush=True)
+
+
+def sink_ready():
+    try:
+        out = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=5,
+                             env=dict(os.environ, XDG_RUNTIME_DIR=ls.runtime_dir())).stdout
+        return any(((o.get("info") or {}).get("props") or {}).get("node.name") == SINK
+                   for o in json.loads(out or "[]"))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+
+
+def start_pipeline(card):
+    """(pw-record, aplay, aplay's stderr file) once the sink exists, or None."""
+    env = ls.dd_env(card)
+    env["XDG_RUNTIME_DIR"] = ls.runtime_dir()
+    props = ("{ media.class=Audio/Sink node.name=" + SINK + ' node.description="Dolby Digital 5.1"'
+             " node.pause-on-idle=false node.always-process=true }")
+    rec = subprocess.Popen(["pw-record", "-P", props, "--rate", "48000", "--channels", "6",
+                            # ALSA's 5.1 order, which the encoder expects; PipeWire maps
+                            # Moonlight's channels into it by position.
+                            "--channel-map", ",".join(ls.ALSA_ORDER_51), "--format", "s16",
+                            "--latency", "10ms", "--raw", "-"],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+    err = tempfile.TemporaryFile(mode="w+")
+    play = subprocess.Popen(["aplay", "-q", "-D", ls.DD_PCM, "-t", "raw", "-f", "S16_LE", "-c", "6",
+                             "-r", "48000", f"--buffer-time={BUFFER_US}", f"--period-time={PERIOD_US}"],
+                            stdin=rec.stdout, stderr=err, env=env)
+    rec.stdout.close()  # aplay owns the read end
+    for _ in range(30):
+        if rec.poll() is not None or play.poll() is not None:
+            break
+        if sink_ready():
+            return rec, play, err
+        time.sleep(0.1)
+    stop_pipeline(rec, play)
+    err.seek(0)
+    say(f"the Dolby Digital pipeline didn't start ({err.read().strip()[-200:] or 'no reason given'})")
+    return None
+
+
+def stop_pipeline(rec, play):
+    for p in (rec, play):
+        if p and p.poll() is None:
+            p.terminate()
+    for p in (rec, play):
+        try:
+            p and p.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            p.kill()
 
 
 def main(argv):
@@ -38,33 +102,28 @@ def main(argv):
         return 2
     card, cmd = int(argv[1]), argv[3:]
     hold = ls.CardHold(card)
-    env = dict(os.environ)
+    pipe = None
     if hold.acquire():
-        dd = ls.dd_env(card)
-        # A second of silence: checks the encoder opens, and lets the TV or
-        # sound system switch to Dolby Digital before the game's first sound.
-        try:
-            ok = subprocess.run(["aplay", "-q", "-D", ls.DD_PCM, "-t", "raw", "-f", "S16_LE", "-c", "6",
-                                 "-r", "48000", "-d", "1", "/dev/zero"],
-                                env=dd, capture_output=True, text=True, timeout=10)
-            opened = ok.returncode == 0
-            err = ok.stderr.strip()[-200:]
-        except (OSError, subprocess.TimeoutExpired) as e:
-            opened, err = False, str(e)
-        if opened:
-            env = dict(dd, SDL_AUDIODRIVER="alsa", AUDIODEV=ls.DD_PCM)
-            say(f"5.1 to the TV as Dolby Digital (card {card}, 640 kbps)")
+        pipe = start_pipeline(card)
+        if pipe:
+            say(f"5.1 to the TV as Dolby Digital (card {card}, 640 kbps, {BUFFER_US // 1000} ms buffer)")
         else:
             hold.release()
-            say(f"Dolby Digital didn't open ({err or 'no reason given'}); playing PCM as usual")
     else:
         say("couldn't find the HDMI card in PipeWire; playing PCM as usual")
-    child = subprocess.Popen(cmd, env=env)
+    child = subprocess.Popen(cmd)
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, lambda s, _f: child.send_signal(s))
     try:
         return child.wait()
     finally:
+        if pipe:
+            rec, play, err = pipe
+            stop_pipeline(rec, play)
+            err.seek(0)
+            drops = err.read().count("underrun")
+            if drops:
+                say(f"{drops} audio dropout(s) during the game")
         hold.release()
 
 

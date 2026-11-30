@@ -53,10 +53,12 @@ fails=0
 while true; do
   rm -f "$STATE/intent.kind" "$STATE/intent.argv"
   started=$(date +%s)
-  # Keep the kiosk log from growing forever.
-  if [ -f "$STATE/kiosk.log" ] && [ "$(stat -c %s "$STATE/kiosk.log")" -gt 2000000 ]; then
-    mv -f "$STATE/kiosk.log" "$STATE/kiosk.log.old"
-  fi
+  # Keep the kiosk and Moonlight logs from growing forever.
+  for f in kiosk.log moonlight.log; do
+    if [ -f "$STATE/$f" ] && [ "$(stat -c %s "$STATE/$f")" -gt 2000000 ]; then
+      mv -f "$STATE/$f" "$STATE/$f.old"
+    fi
+  done
 
   mode launcher
   wait_for_display

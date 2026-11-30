@@ -117,8 +117,8 @@ SETTINGS_SCHEMA = [
     {"group": "Audio", "key": "surround_format", "label": "Surround to the TV", "type": "choice",
      "options": ["pcm", "dolby"], "default": "pcm", "labels": {"pcm": "Stereo mix", "dolby": "Dolby Digital 5.1"},
      "hint": "Dolby Digital 5.1: the Pi encodes a game's 5.1 sound so a TV or sound system that takes surround "
-             "only as Dolby Digital plays every speaker. Stereo mix: plain PCM, mixed down to stereo when the TV "
-             "takes only stereo."},
+             "only as Dolby Digital plays every speaker; it adds about 0.1 s of audio delay. Stereo mix: plain PCM, "
+             "mixed down to stereo when the TV takes only stereo."},
     {"group": "Audio", "key": "audio_on_host", "label": "Also play sound on the PC", "type": "bool",
      "default": False, "flag": "--audio-on-host", "noflag": "--no-audio-on-host"},
     {"group": "Input", "key": "multi_controller", "label": "Multiple controllers", "type": "bool",
