@@ -258,3 +258,110 @@ class Art:
                 self.log(f"art: {name}: {e!r}")
             finally:
                 self.pending.discard(k)
+
+
+# ---------------------------------------------------------------- genres
+# Rows of games by genre under the main shelf (like a streaming service's
+# home screen). Genres come from Steam's public store data, looked up once per
+# game and cached on the Pi by name; games Steam doesn't know (emulated or
+# non-Steam games) simply have none and stay in the main row.
+GENRE_SKIP = {"free to play", "early access", "massively multiplayer", "utilities", "education",
+              "software training", "design & illustration", "animation & modeling", "video production",
+              "audio production", "photo editing", "web publishing", "game development", "accounting"}
+MOCK_GENRES = {
+    "Elden Ring": ["Action", "RPG"], "Hades II": ["Action", "Indie", "RPG"],
+    "Balatro": ["Casual", "Indie", "Strategy"], "Cyberpunk 2077": ["RPG"],
+    "Hollow Knight: Silksong": ["Action", "Adventure", "Indie"],
+    "Forza Horizon 5": ["Action", "Adventure", "Racing", "Simulation", "Sports"],
+    "Outer Wilds": ["Action", "Adventure", "Indie"],
+}
+
+
+class Genres:
+    def __init__(self, path, hub, settings, log=print, mock=False):
+        self.path = Path(path)
+        self.hub = hub
+        self.settings = settings
+        self.log = log
+        self.mock = mock
+        try:
+            self.data = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            self.data = {}
+        self.lock = threading.Lock()
+        self.q = queue.Queue()
+        self.pending = set()
+        threading.Thread(target=self._worker, daemon=True, name="genres").start()
+
+    def get(self, apps):
+        """{app: [genre, ...]} for the games whose genres are known."""
+        if self.mock:
+            return {a: MOCK_GENRES[a] for a in apps if a in MOCK_GENRES}
+        with self.lock:
+            out = {}
+            for a in apps:
+                e = self.data.get(norm(a))
+                if e and e.get("g"):
+                    out[a] = e["g"]
+            return out
+
+    def want(self, host_key, apps):
+        """Queue lookups for games not looked up yet (misses retry weekly)."""
+        if self.mock or not self.settings().get("shelf_genres", True):
+            return
+        now = time.time()
+        for a in apps:
+            if NOT_GAMES.match(a.strip()):
+                continue
+            k = norm(a)
+            with self.lock:
+                e = self.data.get(k)
+            if (e and (e.get("g") or now - e.get("t", 0) < MISS_RETRY)) or k in self.pending:
+                continue
+            self.pending.add(k)
+            self.q.put((host_key, a))
+
+    def _get_json(self, url):
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=12) as r:
+            return json.loads(r.read(4 << 20))
+
+    def _lookup(self, name):
+        q = urllib.parse.quote(name)
+        items = self._get_json(f"https://store.steampowered.com/api/storesearch/?term={q}&cc=us&l=en").get("items", [])
+        i = best_match(name, [it.get("name") for it in items])
+        if i is None:
+            return []
+        appid = items[i]["id"]
+        time.sleep(0.5)  # be gentle with Steam's public API
+        d = self._get_json(f"https://store.steampowered.com/api/appdetails?appids={appid}&filters=genres&l=english")
+        g = ((d.get(str(appid)) or {}).get("data") or {}).get("genres") or []
+        return [x["description"] for x in g
+                if x.get("description") and x["description"].lower() not in GENRE_SKIP]
+
+    def _save(self):
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data))
+        tmp.replace(self.path)
+
+    def _worker(self):
+        while True:
+            host_key, name = self.q.get()
+            k = norm(name)
+            try:
+                try:
+                    g = self._lookup(name)
+                    entry = {"g": g, "t": time.time()}
+                    if g:
+                        self.log(f"genres: {name}: {', '.join(g)}")
+                except Exception as e:  # offline or rate limited: try again in an hour
+                    self.log(f"genres: {name}: {e.__class__.__name__}")
+                    entry = {"g": [], "t": time.time() - MISS_RETRY + 3600}
+                with self.lock:
+                    self.data[k] = entry
+                    self._save()
+            finally:
+                self.pending.discard(k)
+                time.sleep(1.0)
+            if self.q.empty():
+                self.hub.publish("genres", {"host": host_key})

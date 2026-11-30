@@ -179,6 +179,14 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 .viewchip.sel { background: rgba(245,183,92,.14); color: var(--text); border-color: rgba(245,183,92,.5); }
 .viewchip.sel:focus { background: var(--text); color: var(--ink); }
 .fav-empty { margin-top: 3.4rem; display: flex; align-items: center; gap: .5rem; }
+/* The rows under the hero: the main shelf, then genre rows. They slide up as
+   focus moves down (a transform, like the shelves' sideways movement). */
+#play-body { display: flex; flex-direction: column; height: 100%; }
+.rows-view { flex: 1; min-height: 0; overflow: hidden; margin: -.4rem -4rem 1.2rem; padding: .4rem 4rem 0; }
+.rows { transition: transform .3s var(--ease); will-change: transform; }
+.rowlabel { font-size: 1rem; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: var(--dim); margin-top: .4rem; }
+.srow.genre .shelf-wrap { margin-top: -.8rem; }
+.srow.genre .shelf { padding: 2.1rem 0 1.6rem; }  /* room for the focused tile to lift */
 .tile .badge { font-size: .75rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
   padding: .25rem .55rem; border-radius: .4rem; background: rgba(12,10,15,.7); color: var(--amber-hot); }
 .tile:focus { transform: translateY(-.8rem) scale(1.06); box-shadow: 0 0 0 .22rem var(--amber), 0 1.4rem 2.6rem rgba(0,0,0,.55); }
@@ -695,6 +703,12 @@ function keepInView(el) {
     const px = Math.min(Math.max(0, idx - (visible - 2)) * step, maxPx);
     setShelfX(shelf, px);
   }
+  const rows = el.closest(".rows");
+  if (rows) {
+    const row = el.closest(".srow");
+    const y = !row || row.dataset.row === "0" ? 0 : row.offsetTop - rows.firstElementChild.offsetTop;
+    rows.style.transform = y ? `translateY(${-y}px)` : "";
+  }
   const inner = el.closest(".scroll-inner");
   if (inner) {
     const box = inner.parentElement.clientHeight;
@@ -751,7 +765,20 @@ function move(dir) {
   }
   // Predictable vertical jumps on the main screen: shelf -> host chips -> tabs -> back down.
   if (!topLayer()) {
-    const lastTile = () => $$(".tile[data-app]").find(x => x.dataset.app === S.focusedApp) || $(".tile.f");
+    const lastTile = () => $$(".srow[data-row='0'] .tile[data-app]").find(x => x.dataset.app === S.focusedApp) || $(".tile.f");
+    // Between rows: up and down move to the nearest tile on screen in the next
+    // row; up from the first row goes to the chips above it (below).
+    const row = cur.closest(".rows .srow");
+    if (row && (dir === "up" || dir === "down")) {
+      const rows = $$(".rows .srow");
+      const target = rows[rows.indexOf(row) + (dir === "down" ? 1 : -1)];
+      if (target) {
+        const a = cur.getBoundingClientRect(), ax = a.left + a.width / 2;
+        const near = $$(".tile.f", target).map(t => [t, Math.abs(t.getBoundingClientRect().left + a.width / 2 - ax)]).sort((x, y) => x[1] - y[1])[0];
+        if (near) { focusEl(near[0]); return; }
+      }
+      if (dir === "down") return;  // the last row
+    }
     if (dir === "up" && cur.closest(".shelf")) { focusEl($("#run-resume") || $(".viewchip.sel") || $("#sort-chip") || $(".chip.sel") || $(".tab.active")); return; }
     if (dir === "up" && cur.classList.contains("runchip")) { focusEl($(".chip.sel:not(.runchip)") || $(".tab.active")); return; }
     if (dir === "up" && cur.classList.contains("chip")) { focusEl($(".tab.active")); return; }
@@ -761,7 +788,7 @@ function move(dir) {
     }
     if (dir === "down" && (cur.classList.contains("tab") || cur.classList.contains("power"))) {
       const page = $(".page.active");
-      focusEl($(".chip.sel", page) || $(".tile.f", page) || $(".f", page)); return;
+      focusEl(rememberedFocus(page) || $(".chip.sel", page) || $(".tile.f", page) || $(".f", page)); return;
     }
   }
   const sameShelf = el => cur.closest(".shelf") && el.closest(".shelf") === cur.closest(".shelf");
@@ -774,6 +801,7 @@ function move(dir) {
   for (const el of els) {
     if (el === cur) continue;
     if (!onScreen(el) && !sameShelf(el) && !sameCol(el) && !el.closest(".scroll-inner")) continue;
+    if ((dir === "left" || dir === "right") && cur.closest(".rows .shelf") && !sameShelf(el)) continue;
     const b = el.getBoundingClientRect();
     const bx = b.left + b.width / 2, by = b.top + b.height / 2;
     const dx = bx - ax, dy = by - ay;
@@ -806,7 +834,7 @@ function defaultFocus() {
   if (layer) return $(".f.primary", layer) || $(".f", layer);
   const page = $(".page.active");
   // On the shelf, come back to the game you last focused or played.
-  const last = S.focusedApp && $$(".tile[data-app]", page).find(t => t.dataset.app === S.focusedApp);
+  const last = S.focusedApp && tileFor(S.focusedApp, page);
   return last || $(".tile.f", page) || $(".f", page) || $(".tab.active");
 }
 
@@ -971,6 +999,11 @@ function connectEvents() {
   on("hosts", d => applyHosts(d.hosts));
   on("power", d => applyPower(d));
   on("update", d => { S.update = d; renderStatus(); });
+  // Genre lookups finished: reload the shelf, unless someone is moving through the genre rows.
+  on("genres", d => {
+    const address = S.hostKeys[d.host], host = S.hosts.find(h => h.address === address);
+    if (host && address === S.activeHost && S.page === "play" && !topLayer() && !document.activeElement?.closest(".srow.genre")) loadApps(host);
+  });
   on("art", d => { const address = S.hostKeys[d.host]; if (address && d.url) setTileArt(address, d.app, d.url); });
   es.onerror = () => { sseUp = false; releaseAll("pad"); };
 }
@@ -1015,6 +1048,26 @@ function showPage(name) {
   $$(".page").forEach(p => p.classList.toggle("active", p.id === "page-" + name));
   document.body.classList.toggle("on-play", name === "play");
   ({ play: renderPlay, hosts: renderHosts, controllers: renderBT, network: renderNetwork, settings: renderSettings })[name]();
+}
+// Each page remembers the item you were on for a few minutes, so coming back
+// to it (down from its tab, after the bumpers or the top bar) lands there
+// instead of at the top. The shelf remembers its game on its own.
+const PAGE_MEM = {}, PAGE_MEM_MS = 5 * 60 * 1000;
+function memKey(el, page) {
+  for (const a of ["key", "mac", "address", "host", "snd", "g"]) if (el.dataset?.[a]) return `[data-${a}="${CSS.escape(el.dataset[a])}"]`;
+  if (el.id) return "#" + CSS.escape(el.id);
+  return $$(".f", page).indexOf(el);
+}
+document.addEventListener("focusin", e => {
+  const page = e.target.closest?.(".page");
+  if (!page || page.id === "page-play" || topLayer()) return;
+  PAGE_MEM[page.id] = { key: memKey(e.target, page), at: Date.now() };
+});
+function rememberedFocus(page) {
+  const m = page && PAGE_MEM[page.id];
+  if (!m || Date.now() - m.at > PAGE_MEM_MS) return null;
+  const el = typeof m.key === "number" ? $$(".f", page)[m.key] : $(m.key, page);
+  return el && el.getBoundingClientRect().width ? el : null;
 }
 // Console-style: moving onto a tab opens its page.
 $$(".tab").forEach(t => t.addEventListener("focus", () => { if (S.page !== t.dataset.page) showPage(t.dataset.page); }));
@@ -1130,8 +1183,11 @@ function renderPlay() {
       <button class="chip runchip f" id="run-resume">Resume</button><button class="chip runchip f" id="run-quit">Quit game</button>` : "";
     const views = `<div class="viewchips"><button class="chip runchip viewchip f${view === "all" ? " sel" : ""}" data-view="all">All</button><button class="chip runchip viewchip f${view === "favorites" ? " sel" : ""}" data-view="favorites">★ Favorites</button></div>`;
     const runbar = `<div class="runbar">${views}${run}<button class="chip runchip f sortchip" id="sort-chip">${ICON.sliders}<span>${esc(SORT_LABELS[S.settings.sort] || SORT_LABELS.recent)}</span></button><button class="chip runchip f refchip${appsLoading.has(host.address) ? " busy" : ""}" id="apps-refresh">${ICON.restart}<span>Refresh</span></button></div>`;
+    const tiles = list => list.map(a => tileHTML(a, art[a], prof[a], a === running, lib[a]?.fav)).join("");
+    const genres = view === "all" && S.settings.shelf_genres !== false ? genreRows(apps, sorted, (S.genres || {})[host.address] || {}) : [];
     shelf = sorted.length || view === "all"
-      ? `${runbar}<div class="shelf-wrap"><div class="shelf">${sorted.map(a => tileHTML(a, art[a], prof[a], a === running, lib[a]?.fav)).join("")}</div></div>`
+      ? `<div class="rows-view"><div class="rows">${runbar}<div class="srow" data-row="0"><div class="shelf-wrap"><div class="shelf">${tiles(sorted)}</div></div></div>${
+          genres.map(([g, list], i) => `<div class="srow genre" data-row="${i + 1}"><div class="rowlabel">${esc(g)}</div><div class="shelf-wrap"><div class="shelf">${tiles(list)}</div></div></div>`).join("")}</div></div>`
       : `${runbar}<p class="lede fav-empty">No favorites yet. Choose All, press ${kbd("y")} on a game and pick <b>Add to favorites</b>.</p>`;
   }
   const first = apps && shelfApps(apps, S.library[host.address] || {})[0];
@@ -1178,6 +1234,20 @@ function sortApps(apps, lib, mode) {
   }[mode] || byName;
   return [...apps].sort((a, b) => (e(b).fav ? 1 : 0) - (e(a).fav ? 1 : 0) || cmp(a, b));
 }
+// Genre rows under the main shelf: each genre with at least two games (but
+// not every game), biggest first, games in the shelf's order. A game can be in
+// several rows. Genres come from Steam's store (see lantern_art.Genres).
+function genreRows(apps, sorted, genres) {
+  const by = {};
+  for (const a of sorted) for (const g of genres[a] || []) (by[g] = by[g] || []).push(a);
+  return Object.entries(by).filter(([, l]) => l.length >= 2 && l.length < apps.length)
+    .sort((x, y) => y[1].length - x[1].length || x[0].localeCompare(y[0])).slice(0, 12);
+}
+// The tile for a game, preferring the row focus was last in (a game can be in several).
+function tileFor(app, root = document) {
+  const all = $$(".tile[data-app]", root).filter(t => t.dataset.app === app);
+  return all.find(t => t.closest(".srow")?.dataset.row === String(S.focusedRow || 0)) || all[0];
+}
 // What the shelf shows: everything, or only favorites (the chips above it).
 function shelfApps(apps, lib) {
   const sorted = sortApps(apps, lib, S.settings.sort);
@@ -1195,7 +1265,7 @@ function tileHTML(a, artUrl, custom, isRunning, fav) {
   return `<button class="tile f${artUrl ? " has-art" : ""}" data-app="${esc(a)}">${tileArt(a)}${artUrl ? `<img class="cover" src="${esc(artUrl)}" alt="" decoding="async">` : ""}<div class="glyph">${esc(glyph(a))}</div>${badges ? `<span class="badges">${badges}</span>` : ""}<div class="name">${esc(a)}</div></button>`;
 }
 function wireTile(t, host) {
-  t.onfocus = () => { S.focusedApp = t.dataset.app; $("#hero-title").textContent = t.dataset.app; $("#hero-meta").innerHTML = tileMeta(t.dataset.app, host); TileFX.attach(t); };
+  t.onfocus = () => { S.focusedApp = t.dataset.app; S.focusedRow = +(t.closest(".srow")?.dataset.row || 0); $("#hero-title").textContent = t.dataset.app; $("#hero-meta").innerHTML = tileMeta(t.dataset.app, host); TileFX.attach(t); };
   t.onblur = () => TileFX.detach(t);
   t.onclick = () => launch(host, t.dataset.app);
   const img = $(".cover", t); if (img) img.onerror = () => { img.remove(); t.classList.remove("has-art"); };
@@ -1209,11 +1279,11 @@ function setTileArt(address, app, url) {
   (S.art[address] = S.art[address] || {})[app] = url;
   const host = S.hosts.find(h => h.address === S.activeHost) || S.hosts[0];
   if (!host || host.address !== address || S.settings.art === false) return;
-  const t = $$(".tile[data-app]").find(x => x.dataset.app === app);
-  if (!t || $(".cover", t)) return;
-  t.querySelector(".glyph").insertAdjacentHTML("beforebegin", `<img class="cover" src="${esc(url)}" alt="" decoding="async">`);
-  t.classList.add("has-art");
-  if (document.activeElement === t) TileFX.detach(t);
+  $$(".tile[data-app]").filter(x => x.dataset.app === app && !$(".cover", x)).forEach(t => {
+    t.querySelector(".glyph").insertAdjacentHTML("beforebegin", `<img class="cover" src="${esc(url)}" alt="" decoding="async">`);
+    t.classList.add("has-art");
+    if (document.activeElement === t) TileFX.detach(t);
+  });
 }
 const RES_SHORT = { "1280x720": "720p", "1920x1080": "1080p", "2560x1440": "1440p", "3840x2160": "4K" };
 function effectiveSettings(app, host) {
@@ -1247,6 +1317,7 @@ async function loadApps(host, keepFocus) {
     S.art[host.address] = Object.assign({}, S.art[host.address] || {}, d.art || {});
     S.hostKeys[d.host_key] = host.address;
     S.library[host.address] = d.library || {};
+    (S.genres = S.genres || {})[host.address] = d.genres || {};
   }
   catch (e) { S.apps[host.address] = []; S.appsErr[host.address] = e.message; }
   appsLoading.delete(host.address);
@@ -1329,6 +1400,9 @@ function cycleSort() {
   setTimeout(() => focusEl($("#sort-chip")), 20);
 }
 async function toggleFavorite(host, app) {
+  const cur = document.activeElement?.matches?.(".tile[data-app]") ? document.activeElement : tileFor(app);
+  const rowIdx = cur?.closest(".srow")?.dataset.row ?? "0";
+  const idx = cur ? [...cur.parentElement.children].indexOf(cur) : 0;
   const lib = S.library[host.address] = S.library[host.address] || {};
   const fav = !lib[app]?.fav;
   try {
@@ -1336,9 +1410,15 @@ async function toggleFavorite(host, app) {
     lib[app] = r.entry || {};
     toast(fav ? `${app} is a favorite` : `${app} is no longer a favorite`);
   } catch (e) { toast(e.message, true); }
-  S.focusedApp = app;
+  // Keep the view where it was: the game moves (favorites come first), and
+  // focus stays at the same place in the same row, without sliding there.
   renderPlay();
-  setTimeout(() => focusEl($$(".tile[data-app]").find(t => t.dataset.app === app) || defaultFocus()), 20);
+  const shelf = $(`.srow[data-row="${rowIdx}"] .shelf`) || $(".shelf");
+  const kids = shelf ? $$(".tile.f", shelf) : [];
+  const still = [shelf, $(".rows")].filter(Boolean);
+  still.forEach(el => { el.style.transition = "none"; });
+  focusEl(kids[Math.min(idx, kids.length - 1)] || defaultFocus());
+  requestAnimationFrame(() => requestAnimationFrame(() => still.forEach(el => { el.style.transition = ""; })));
 }
 // Y / Triangle on a game: favorite, its own settings, and resume / quit when it's running.
 function openGameMenu(tile) {

@@ -157,6 +157,8 @@ SETTINGS_SCHEMA = [
     {"group": "Home screen", "key": "sort", "label": "Sort games", "type": "choice",
      "options": ["recent", "most", "added", "az", "za"], "default": "recent",
      "hint": "How the shelf is ordered. Favorites always come first. Also on the Sort chip above the games."},
+    {"group": "Home screen", "key": "shelf_genres", "label": "Genre rows", "type": "bool", "default": True,
+     "hint": "Rows of games by genre under the main shelf, from Steam's store. Games Steam doesn't know stay in the main row."},
     {"group": "Home screen", "key": "clock", "label": "Clock", "type": "choice",
      "options": ["12-hour", "24-hour"], "default": "12-hour",
      "hint": "12-hour shows 12:27; 24-hour shows 00:27."},
@@ -1572,6 +1574,7 @@ def set_wifi(on):
 
 
 ART = lantern_art.Art(ART_DIR, hub, load_settings, load_secret, host_boxart, log=log, mock=MOCK)
+GENRES = lantern_art.Genres(ART_DIR / "genres.json", hub, load_settings, log=log, mock=MOCK)
 LIBRARY = lantern_library.Library(CONF_DIR / "library.json")  # play history + favorites, Pi only
 
 
@@ -1840,9 +1843,13 @@ class Handler(BaseHTTPRequestHandler):
                 ART.want(hk, address, [(ids.get(a), a) for a in apps])
                 art = {a: ART.lookup(hk, a) for a in apps} if load_settings().get("art", True) else {}
                 lib = LIBRARY.note_apps(hk, apps)  # also remembers when each game first appeared
+                genres_on = load_settings().get("shelf_genres", True)
+                if genres_on:
+                    GENRES.want(hk, apps)
                 return self.send_json({"apps": apps, "art": {k: v for k, v in art.items() if v},
                                        "host_key": hk, "running": running_app(address),
-                                       "library": {a: lib[a] for a in apps if a in lib}})
+                                       "library": {a: lib[a] for a in apps if a in lib},
+                                       "genres": GENRES.get(apps) if genres_on else {}})
             if path == "/api/pair":
                 return self.send_json({k: PAIR[k] for k in ("pin", "address", "name", "status", "message")})
             if path == "/api/discover":
