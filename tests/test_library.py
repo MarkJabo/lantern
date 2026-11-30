@@ -41,6 +41,16 @@ class LibraryTest(unittest.TestCase):
         self.lib.record_play("pc", "Hades", now=1)
         self.assertEqual(self.lib.for_host("pc")["Hades"]["plays"], 1)
 
+    def test_recently_added(self):
+        # The first list is the baseline; games that show up later get a time.
+        self.lib.record_play("pc", "Hades", now=50)  # history from before this feature
+        h = self.lib.note_apps("pc", ["Hades", "Balatro"], now=100)
+        self.assertEqual((h["Hades"]["added"], h["Balatro"]["added"]), (0.0, 0.0))
+        self.assertEqual(h["Hades"]["plays"], 1)
+        h = self.lib.note_apps("pc", ["Hades", "Balatro", "Outer Wilds"], now=200)
+        self.assertEqual(h["Outer Wilds"]["added"], 200.0)
+        self.assertEqual(h["Balatro"]["added"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -98,6 +98,11 @@ body.reduce-motion .pad.waiting { animation: none; }
 .padbat.lvl1 i:nth-child(-n+1), .padbat.lvl2 i:nth-child(-n+2), .padbat.lvl3 i:nth-child(-n+3), .padbat.lvl4 i { background: var(--text); }
 .padbat.low i:first-child { background: var(--bad); }
 .padbat.charging i:nth-child(-n+4) { box-shadow: 0 0 .2rem var(--amber); }
+.padsig { display: inline-flex; align-items: flex-end; gap: .1rem; height: .95rem; }
+.padsig i { display: block; width: .2rem; border-radius: .06rem; background: var(--line); }
+.padsig i:nth-child(1) { height: 25%; } .padsig i:nth-child(2) { height: 50%; } .padsig i:nth-child(3) { height: 75%; } .padsig i:nth-child(4) { height: 100%; }
+.padsig.b1 i:nth-child(-n+1), .padsig.b2 i:nth-child(-n+2), .padsig.b3 i:nth-child(-n+3), .padsig.b4 i { background: var(--text); }
+.padsig.weak i:first-child { background: var(--bad); }
 .pill .bat.low { color: var(--bad); }
 .chipbar { display: flex; gap: .6rem; }
 .chipbar .c { font-size: .9rem; font-weight: 600; padding: .3rem .8rem; border-radius: 99rem; background: var(--ink-3); color: var(--dim); display: flex; gap: .4rem; align-items: center; }
@@ -634,6 +639,7 @@ async function refreshState() {
       sgdbKeySet: !!d.sgdb_key_set, display: d.display || null });
     applyMotion();
     if (d.input) S.input = d.input;
+    if (d.pad_extras) S.padExtras = d.pad_extras;
     if (d.power) applyPower(d.power);
     if (d.selected_host && d.hosts.find(h => h.address === d.selected_host)) S.activeHost = d.selected_host;
     applyHosts(d.hosts);
@@ -1021,11 +1027,16 @@ function renderStatus() {
   else html = `<span class="pads">${pads.map(p => {
     // Compact: the controller's shape and a 4-step battery bar. Names are on
     // the Controllers page; a controller that hasn't sent input yet is dimmed.
-    const b = p.battery;
+    // Signal (Bluetooth only) and battery: from the kernel driver, or from
+    // BlueZ for controllers that report it there (Xbox over Bluetooth LE).
+    const x = (p.mac && (S.padExtras || {})[p.mac]) || {};
+    const b = p.battery || x.battery;
     const lvl = b ? Math.max(1, Math.min(4, Math.ceil(b.level / 25))) : 0;
     const bat = b ? `<span class="padbat lvl${lvl}${b.level <= 15 && !b.charging ? " low" : ""}${b.charging ? " charging" : ""}"><i></i><i></i><i></i><i></i></span>` : "";
-    const label = `${p.name}${b ? `, ${b.level}% battery${b.charging ? ", charging" : ""}` : ""}${p.live === false ? ", press a button" : ""}`;
-    return `<span class="pad${p.live === false ? " waiting" : ""}" role="img" aria-label="${esc(label)}">${padIcon(p)}${bat}</span>`;
+    const sg = x.signal;
+    const sig = sg ? `<span class="padsig b${sg.bars}${sg.weak ? " weak" : ""}"><i></i><i></i><i></i><i></i></span>` : "";
+    const label = `${p.name}${sg ? `, signal ${["very weak", "weak", "fair", "good", "excellent"][sg.bars]}` : ""}${b ? `, ${b.level}% battery${b.charging ? ", charging" : ""}` : ""}${p.live === false ? ", press a button" : ""}`;
+    return `<span class="pad${p.live === false ? " waiting" : ""}" role="img" aria-label="${esc(label)}">${padIcon(p)}${sig}${bat}</span>`;
   }).join("")}</span>`;
   setHTML($("#st-pads"), html);
   if (glyphFamily() !== renderStatus.fam) { renderStatus.fam = glyphFamily(); renderHints(); }
@@ -1143,13 +1154,16 @@ function renderPlay() {
 // Shelf order: favorites first, then by the Sort setting. Play history and
 // favorites live on the Pi (library.json); games never played from Lantern
 // follow the played ones, A-Z.
-const SORT_LABELS = { recent: "Recently played", most: "Most played", az: "A–Z", za: "Z–A" };
+const SORT_LABELS = { recent: "Recently played", most: "Most played", added: "Recently added", az: "A–Z", za: "Z–A" };
 function sortApps(apps, lib, mode) {
   const byName = (a, b) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true });
   const e = a => lib[a] || {};
   const cmp = {
     recent: (a, b) => (e(b).last || 0) - (e(a).last || 0) || byName(a, b),
     most: (a, b) => (e(b).plays || 0) - (e(a).plays || 0) || (e(b).last || 0) - (e(a).last || 0) || byName(a, b),
+    // When Lantern first saw each game; games from before that keep the PC's
+    // own order, where newer games come last.
+    added: (a, b) => (e(b).added || 0) - (e(a).added || 0) || apps.indexOf(b) - apps.indexOf(a),
     az: byName,
     za: (a, b) => byName(b, a),
   }[mode] || byName;

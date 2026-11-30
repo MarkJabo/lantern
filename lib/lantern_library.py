@@ -2,10 +2,12 @@
 Play history and favorites, per PC and game, kept on the Pi only
 (~/.config/lantern/library.json):
 
-    {host_key: {app: {"plays": 3, "last": 1764300000.0, "fav": true}}}
+    {host_key: {app: {"plays": 3, "last": 1764300000.0, "fav": true, "added": 1764000000.0}}}
 
-The home screen sorts by these (recently played, most played, A-Z, Z-A, with
-favorites first). Nothing here leaves the Pi.
+The home screen sorts by these (recently played, most played, recently added,
+A-Z, Z-A, with favorites first). "added" is when Lantern first saw the game
+in the PC's list; games already there the first time count as 0 (older than
+any game added later). Nothing here leaves the Pi.
 """
 
 import json
@@ -36,6 +38,24 @@ class Library:
     def for_host(self, host_key):
         with self.lock:
             return self._read().get(host_key, {})
+
+    def note_apps(self, host_key, apps, now=None):
+        """Remember when each game first appeared in a PC's list; returns the
+        PC's entries. The first list Lantern sees for a PC is its baseline."""
+        with self.lock:
+            data = self._read()
+            h = data.setdefault(host_key, {})
+            baseline = not any("added" in e for e in h.values() if isinstance(e, dict))
+            t = float(now if now is not None else time.time())
+            changed = False
+            for a in apps:
+                e = h.setdefault(a, {})
+                if "added" not in e:
+                    e["added"] = 0.0 if baseline else t
+                    changed = True
+            if changed:
+                self._write(data)
+            return h
 
     def record_play(self, host_key, app, now=None):
         with self.lock:
