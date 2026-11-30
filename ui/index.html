@@ -164,6 +164,9 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 .tile .badge.fav { color: var(--amber-hot); letter-spacing: 0; }
 .runbar .sortchip { margin-left: auto; display: inline-flex; align-items: center; gap: .5rem; }
 .runbar .sortchip svg { width: 1.1rem; height: 1.1rem; }
+.runbar .refchip { display: inline-flex; align-items: center; gap: .5rem; }
+.runbar .refchip svg { width: 1.1rem; height: 1.1rem; }
+.runbar .refchip.busy svg { animation: spin .9s linear infinite; }
 .tile .badge.run::before { content: ""; display: inline-block; width: .45rem; height: .45rem; border-radius: 50%; background: var(--ok); margin-right: .4rem; vertical-align: .05rem; }
 .runbar { display: flex; align-items: center; gap: .9rem; margin: -.4rem 0 .2rem; color: var(--text); font-size: 1.05rem; }
 .runbar .dot { margin-right: .2rem; }
@@ -1106,7 +1109,7 @@ function renderPlay() {
     const run = running ? `<span class="dot ok"></span><span>${esc(running)} is still running</span>
       <button class="chip runchip f" id="run-resume">Resume</button><button class="chip runchip f" id="run-quit">Quit game</button>` : "";
     const views = `<div class="viewchips"><button class="chip runchip viewchip f${view === "all" ? " sel" : ""}" data-view="all">All</button><button class="chip runchip viewchip f${view === "favorites" ? " sel" : ""}" data-view="favorites">★ Favorites</button></div>`;
-    const runbar = `<div class="runbar">${views}${run}<button class="chip runchip f sortchip" id="sort-chip">${ICON.sliders}<span>${esc(SORT_LABELS[S.settings.sort] || SORT_LABELS.recent)}</span></button></div>`;
+    const runbar = `<div class="runbar">${views}${run}<button class="chip runchip f sortchip" id="sort-chip">${ICON.sliders}<span>${esc(SORT_LABELS[S.settings.sort] || SORT_LABELS.recent)}</span></button><button class="chip runchip f refchip${appsLoading.has(host.address) ? " busy" : ""}" id="apps-refresh">${ICON.restart}<span>Refresh</span></button></div>`;
     shelf = sorted.length || view === "all"
       ? `${runbar}<div class="shelf-wrap"><div class="shelf">${sorted.map(a => tileHTML(a, art[a], prof[a], a === running, lib[a]?.fav)).join("")}</div></div>`
       : `${runbar}<p class="lede fav-empty">No favorites yet. Choose All, press ${kbd("y")} on a game and pick <b>Add to favorites</b>.</p>`;
@@ -1129,6 +1132,7 @@ function renderPlay() {
   const rr = $("#run-resume"); if (rr) rr.onclick = () => launch(host, running);
   const rq = $("#run-quit"); if (rq) rq.onclick = () => quitFlow(host, running);
   const sc = $("#sort-chip"); if (sc) sc.onclick = () => cycleSort();
+  const rf = $("#apps-refresh"); if (rf) rf.onclick = () => refreshApps(host);
   $$(".viewchip", body).forEach(c => c.onclick = () => setShelfView(c.dataset.view));
   const r = $("#retry"); if (r) r.onclick = async () => { delete S.apps[host.address]; delete S.appsErr[host.address]; await refreshState(); renderPlay(); if (host.online) loadApps(host); };
   const rp = $("#repair"); if (rp) rp.onclick = () => pairFlow(host.address, host.name);
@@ -1197,7 +1201,21 @@ function streamSummary(app, host) {
   return `${RES_SHORT[s.resolution] || s.resolution} · ${s.fps} fps${s.hdr ? " · HDR" : ""}`;
 }
 const appsLoading = new Set();
-async function loadApps(host) {
+// The Refresh chip: ask the PC for its game list again (games added or removed
+// in Sunshine since the shelf loaded), keeping the current shelf on screen and
+// focus on the chip.
+async function refreshApps(host) {
+  if (appsLoading.has(host.address)) return;
+  const before = S.apps[host.address] || [];
+  $("#apps-refresh")?.classList.add("busy");
+  await loadApps(host, "#apps-refresh");
+  if (S.appsErr[host.address]) return;
+  const after = S.apps[host.address] || [];
+  const added = after.filter(a => !before.includes(a)).length, removed = before.filter(a => !after.includes(a)).length;
+  const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  toast(added || removed ? [added && `${plural(added, "new game")}`, removed && `${plural(removed, "game")} removed`].filter(Boolean).join(", ") : "Game list is up to date");
+}
+async function loadApps(host, keepFocus) {
   if (appsLoading.has(host.address)) return;
   appsLoading.add(host.address);
   try {
@@ -1209,7 +1227,13 @@ async function loadApps(host) {
   }
   catch (e) { S.apps[host.address] = []; S.appsErr[host.address] = e.message; }
   appsLoading.delete(host.address);
-  if (S.page === "play" && !topLayer()) { const had = document.activeElement?.classList.contains("tab"); renderPlay(); if (!had) setTimeout(() => focusEl(defaultFocus()), 30); }
+  if (S.page === "play" && !topLayer()) {
+    const had = document.activeElement?.classList.contains("tab");
+    const stay = keepFocus && document.activeElement?.matches(keepFocus);
+    renderPlay();
+    if (stay) focusEl($(keepFocus) || defaultFocus());
+    else if (!had) setTimeout(() => focusEl(defaultFocus()), 30);
+  }
 }
 async function loadProfiles(address) {
   try { S.profiles[address] = (await api("/api/profiles?address=" + encodeURIComponent(address))).profiles || {}; }
