@@ -172,6 +172,11 @@ class CEC:
             return None
         return self.active_phys == self.phys
 
+    def assume_us(self, why):
+        """Nothing was announced yet, but Lantern is clearly on screen."""
+        if self.active_phys is None and self.phys:
+            self._set_active(self.phys, f"inference: {why}")
+
     def _set_active(self, phys, who):
         if phys != self.active_phys:
             ours = " (Lantern)" if phys == self.phys else ""

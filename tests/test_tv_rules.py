@@ -28,6 +28,10 @@ class CEC:
     def __init__(self, power="on"):
         self.tv_power = power
         self.ons, self.offs = [], []
+        self.known = None  # what the TV announced: True (shows Lantern) / False / None
+
+    def input_is_us(self):
+        return self.known
 
     def tv_on(self, audio=True, reason="", trigger=""):
         self.ons.append(trigger)
@@ -253,13 +257,14 @@ class SafetyNet(unittest.TestCase):
 class HomeAndStreams(unittest.TestCase):
     def test_home_press_sends_nothing_when_tv_shows_lantern(self):
         r = Rig()
+        r.cec.known = True
         r.p.gate("home", True)
         r.settle()
         self.assertEqual(r.cec.ons, [])
 
     def test_home_press_switches_when_tv_is_elsewhere(self):
         r = Rig()
-        r.hdmi = False
+        r.cec.known = False
         r.p.gate("home", True)
         r.settle()
         self.assertEqual(r.cec.ons, ["home"])

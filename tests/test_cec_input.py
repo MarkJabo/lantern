@@ -103,6 +103,26 @@ class PowerUsesTracking(unittest.TestCase):
         time.sleep(0.05)
         self.assertEqual(self.ons, [])
 
+    def test_home_in_the_launcher_with_nothing_heard_switches(self):
+        p, c = self.rig("launcher")
+        p.gate("home", True)
+        time.sleep(0.05)
+        self.assertEqual(self.ons, ["home"])
+
+    def test_home_in_the_launcher_with_the_tv_on_the_pi_sends_nothing(self):
+        p, c = self.rig("launcher")
+        c.heard(TV_PICKS_PI, now=time.monotonic())
+        p.gate("home", True)
+        time.sleep(0.05)
+        self.assertEqual(self.ons, [])
+
+    def test_game_started_with_nothing_heard_assumes_the_pi(self):
+        p, c = self.rig("launcher")
+        Path(p.mode_file).write_text("stream")
+        p._tick()
+        self.assertTrue(c.input_is_us())
+        self.assertFalse(p.stream_press("a"))
+
     def test_home_in_the_launcher_with_the_tv_elsewhere(self):
         p, c = self.rig("launcher")
         c.heard(TV_PICKS_HDMI3, now=time.monotonic())

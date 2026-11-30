@@ -144,6 +144,12 @@ class Power:
                          daemon=True).start()
         return True
 
+    def _input_known(self):
+        """What the TV announced: True / False, or None if nothing yet."""
+        if not self._cec_on() or not hasattr(self.cec, "input_is_us"):
+            return None
+        return self.cec.input_is_us()
+
     def tv_shows_lantern(self):
         """Is the TV showing Lantern? What the TV announced on the bus wins
         (it broadcasts every input change; see CEC.heard). Until something
@@ -242,9 +248,11 @@ class Power:
                               trigger="press")
                     self.swallowed.add(button)
                     return False
-                if button == "home" and self.mode == "launcher" and not self.tv_shows_lantern():
-                    # The Home / PS / Xbox button brings Lantern to the screen,
-                    # only if it isn't there already (no needless CEC traffic).
+                if button == "home" and self.mode == "launcher" and self._input_known() is not True:
+                    # The Home / PS / Xbox button brings Lantern to the screen
+                    # unless the TV is known to show it already. When it isn't
+                    # known (nothing announced since Lantern started), switch:
+                    # if the TV already shows Lantern, that changes nothing.
                     self.tv_on("Home button", "home")
                 return True
             if button in self.swallowed:
@@ -361,6 +369,9 @@ class Power:
                 if self.mode == "stream" and mode == "launcher":
                     self.last_input = now  # back from a game: start the idle clock fresh
                     self.confirmed = True
+                if mode == "stream" and self._input_known() is None and hasattr(self.cec, "assume_us"):
+                    # A game was just started from the screen: the TV shows the Pi.
+                    self.cec.assume_us("a game started from Lantern")
                 self.mode = mode
                 if self.on_mode:
                     self.on_mode(mode)
