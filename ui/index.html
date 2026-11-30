@@ -743,6 +743,7 @@ function setInnerY(inner, y) {
 }
 
 function move(dir) {
+  S.shelfFocusPending = false;  // the user is moving: wherever focus is now is theirs
   const cur = document.activeElement;
   if (cur && (dir === "left" || dir === "right")) {
     const d = dir === "right" ? 1 : -1;
@@ -834,7 +835,11 @@ function defaultFocus() {
   const page = $(".page.active");
   // On the shelf, come back to the game you last focused or played.
   const last = S.focusedApp && tileFor(S.focusedApp, page);
-  return last || $(".tile.f", page) || $(".f", page) || $(".tab.active");
+  const el = last || $(".tile.f", page) || $(".f", page) || $(".tab.active");
+  // Only the tab, because the shelf is still loading (after a game, the
+  // launcher starts fresh): not the user's choice, so loadApps moves on.
+  S.shelfFocusPending = S.page === "play" && el === $(".tab.active");
+  return el;
 }
 
 function activate() {
@@ -864,6 +869,7 @@ function goBack() { if (back()) Sound.play("back"); }
 
 function cycleTab(delta) {
   if (topLayer()) return;
+  S.shelfFocusPending = false;
   const tabs = $$(".tab");
   const i = tabs.findIndex(t => t.classList.contains("active"));
   const next = tabs[(i + delta + tabs.length) % tabs.length];
@@ -1195,7 +1201,7 @@ function renderPlay() {
   if (!(S.focusedApp && apps?.includes(S.focusedApp))) {
     // Coming back from a game: land on the game you just left.
     const last = (() => { try { return JSON.parse(store.get("lantern.last") || "null"); } catch { return null; } })();
-    if (last && last.host === host.address && apps?.includes(last.app)) S.focusedApp = last.app;
+    if (last && last.host === host.address && apps?.includes(last.app)) { S.focusedApp = last.app; S.focusedRow = last.row || 0; }
   }
   const title = !host.checked || host.online ? (S.focusedApp && shown?.includes(S.focusedApp) ? S.focusedApp : first || host.name) : `Can't reach ${host.name}`;
   body.innerHTML = `${chips}
@@ -1322,7 +1328,7 @@ async function loadApps(host, keepFocus) {
   catch (e) { S.apps[host.address] = []; S.appsErr[host.address] = e.message; }
   appsLoading.delete(host.address);
   if (S.page === "play" && !topLayer()) {
-    const had = document.activeElement?.classList.contains("tab");
+    const had = document.activeElement?.classList.contains("tab") && !S.shelfFocusPending;
     const stay = keepFocus && document.activeElement?.matches(keepFocus);
     renderPlay();
     if (stay) focusEl($(keepFocus) || defaultFocus());
@@ -1341,7 +1347,7 @@ async function loadProfiles(address) {
 async function launch(host, app, quitRunning = false) {
   const running = host.running && host.running.name;
   if (running && running !== app && !quitRunning) return switchGameFlow(host, running, app);
-  store.set("lantern.last", JSON.stringify({ host: host.address, app }));
+  store.set("lantern.last", JSON.stringify({ host: host.address, app, row: S.focusedRow || 0 }));
   S.focusedApp = app;
   $("#launch-title").textContent = app;
   $("#launch-sub").innerHTML = `${running === app ? "Resuming" : "Starting"} on ${esc(host.name)}. To come back, hold ${kbd("start")} + ${kbd("select")} + ${kbd("lb")} + ${kbd("rb")}.`;
