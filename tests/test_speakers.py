@@ -47,6 +47,12 @@ class ELD(unittest.TestCase):
 
     def test_nothing_connected(self):
         self.assertIsNone(ls.parse_eld("monitor_name\t\t\neld_valid\t\t0\n"))
+        self.assertIsNone(ls.parse_eld("monitor_name\t\t\nspeakers\t\t[0x0]\nsad_count\t\t0\n"))
+
+    def test_driver_without_an_eld_valid_line(self):
+        # The Pi's vc4 HDMI driver prints no eld_valid line.
+        text = ELD_STEREO_TV.replace("eld_valid\t\t1\n", "")
+        self.assertEqual(ls.parse_eld(text)["formats"], [("Dolby Digital", 6), ("DTS", 6)])
 
 
 class Tone(unittest.TestCase):

@@ -42,9 +42,13 @@ def names(layout):
 
 def parse_eld(text):
     """{"name", "pcm_channels", "formats": [(name, channels)]} from one ELD file, or None."""
-    if not re.search(r"^eld_valid\s+1", text, re.M):
+    name = (re.search(r"^monitor_name[ \t]*(.*)$", text, re.M) or [None, ""])[1].strip()
+    valid = re.search(r"^eld_valid\s+(\d)", text, re.M)
+    sad_count = re.search(r"^sad_count\s+(\d+)", text, re.M)
+    # Some drivers (the Pi's vc4) print no eld_valid line: an ELD that names
+    # the screen or lists audio formats is a real one.
+    if valid.group(1) != "1" if valid else not (name or (sad_count and int(sad_count.group(1)))):
         return None
-    name = (re.search(r"^monitor_name\s+(.*)$", text, re.M) or [None, ""])[1].strip()
     sads = {}
     for m in re.finditer(r"^sad(\d+)_(coding_type|channels)\s+(.*)$", text, re.M):
         sads.setdefault(m.group(1), {})[m.group(2)] = m.group(3)
