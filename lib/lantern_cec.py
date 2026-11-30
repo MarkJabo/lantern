@@ -40,6 +40,7 @@ class CEC:
         self.active_from = ""            # who announced it
         self.tv_said_at = 0.0            # monotonic time of the TV's last routing message
         self.tv_said = None
+        self.asked_at = -1e9             # monotonic time Lantern last asked "who's on screen?"
         self.listening = False
 
     # ------------------------------------------------------------ helpers
@@ -212,6 +213,11 @@ class CEC:
             phys = self._phys(pl[0], pl[1])
             if init == 5:
                 return  # audio systems often claim it whatever the TV shows
+            if init == 0 and now - self.asked_at < 3:
+                # The TV answering Lantern's question names itself when nothing
+                # else answers, including while it shows Lantern (which doesn't
+                # announce itself). Only the TV's own unprompted announcement counts.
+                return
             if init != 0 and self.tv_said and phys != self.tv_said and now - self.tv_said_at < 3:
                 return  # an echo right after the TV chose another input
             if init == 0:
@@ -224,6 +230,10 @@ class CEC:
             return
         if op == 0x90 and init == 0 and pl:  # REPORT_POWER_STATUS from the TV
             self.tv_power = "on" if pl[0] in (0, 2) else "standby" if pl[0] in (1, 3) else self.tv_power
+
+    def _ask_who_is_on_screen(self):
+        self.asked_at = time.monotonic()
+        self._run(*self._d(), "--to", "15", "--request-active-source", timeout=5)
 
     def start_listener(self):
         """Keep a cec-ctl reading the bus (messages to Lantern and broadcasts;
@@ -244,8 +254,7 @@ class CEC:
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
                 # Ask once who's on screen; the answers are broadcasts heard above.
                 # A query only: it turns nothing on and switches nothing.
-                threading.Timer(1.5, lambda: self._run(*self._d(), "--to", "15", "--request-active-source",
-                                                       timeout=5)).start()
+                threading.Timer(1.5, self._ask_who_is_on_screen).start()
                 for line in proc.stdout:
                     m = raw_re.search(line)
                     if m:

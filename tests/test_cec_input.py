@@ -57,6 +57,21 @@ class InputTracking(unittest.TestCase):
         c.heard(BOX3_CLAIMS, now=260)  # someone woke the box on HDMI 3
         self.assertFalse(c.input_is_us())
 
+    def test_tv_answering_lantern_s_question_does_not_count(self):
+        # The TV names itself when asked, even while it shows Lantern.
+        c = cec()
+        c.asked_at = 50
+        c.heard(TV_IS_SOURCE, now=50.4)
+        self.assertIsNone(c.input_is_us())
+        c.heard(BOX3_CLAIMS, now=50.5)  # a device that is on screen does count
+        self.assertFalse(c.input_is_us())
+
+    def test_tv_announcing_itself_unprompted_counts(self):
+        c = cec()
+        c.asked_at = 50
+        c.heard(TV_IS_SOURCE, now=80)
+        self.assertFalse(c.input_is_us())
+
     def test_routing_change(self):
         c = cec()
         c.heard(ROUTING_TO_PI, now=10)
