@@ -198,12 +198,22 @@ class SafetyNet(unittest.TestCase):
         self.assertEqual(r.p.state, "asleep")
         self.assertEqual(r.cec.offs, ["safety net"])
 
-    def test_fresh_start_with_nobody_there_goes_to_sleep(self):
+    def test_fresh_start_with_nobody_there_goes_to_sleep_but_leaves_the_tv(self):
+        # After a restart, someone may be watching something else on the TV.
         r = Rig()
         r.p.woke_at = time.time() - lantern_power.SAFETY_S - 1
         r.p.last_input = time.time()
         r.p._tick()
-        self.assertEqual(r.p.state, "asleep")
+        r.settle()
+        self.assertEqual((r.p.state, r.cec.offs), ("asleep", []))
+
+    def test_fresh_start_turns_the_tv_off_if_it_shows_lantern(self):
+        r = Rig()
+        r.cec.active_source = lambda: ("1.0.0.0", 0)  # the TV reports Lantern as its input
+        r.p.woke_at = time.time() - lantern_power.SAFETY_S - 1
+        r.p._tick()
+        r.settle()
+        self.assertEqual((r.p.state, r.cec.offs), ("asleep", ["safety net"]))
 
     def test_a_person_confirms_it(self):
         r = asleep_rig()

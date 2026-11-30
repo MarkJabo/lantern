@@ -71,6 +71,7 @@ class Power:
         # confirmed it since (a press that caused the wake, or any input after).
         self.woke_at = time.time()
         self.confirmed = False
+        self.woke_from_sleep = False      # the unconfirmed wake came out of sleep (not a restart)
         self.ui_wake = True               # the UI's own input may wake Lantern (only without the bridge)
         self.lock = threading.RLock()
         # Hooks set by the API
@@ -166,6 +167,7 @@ class Power:
                 threading.Thread(target=self.wake_host, daemon=True).start()
             if was == "asleep":
                 self.confirmed = confirmed
+                self.woke_from_sleep = not confirmed
             elif confirmed:
                 self.confirmed = True
             self._set_state("awake", reason)
@@ -369,8 +371,14 @@ class Power:
 
             # Safety net: awake, but nobody has confirmed it.
             if self.state != "asleep" and not self.confirmed and now - self.woke_at >= SAFETY_S:
-                self.log(f"power: awake {SAFETY_S // 60} min with nobody using Lantern; back to sleep (safety net)")
-                self.sleep("safety net")
+                # The TV goes off too only if it's Lantern's to turn off: Lantern
+                # turned it on, it reports Lantern as its input, or Lantern woke
+                # out of sleep without anyone (a remote key it didn't ask for).
+                # After a restart someone may be watching something else.
+                ours = self.tv_owned or self.woke_from_sleep or self._tv_shows_lantern()
+                self.log(f"power: awake {SAFETY_S // 60} min with nobody using Lantern; back to sleep "
+                         f"(safety net{', TV too' if ours else ', TV left alone'})")
+                self.sleep("safety net", tv=ours)
                 return
 
             idle = now - self.last_input
