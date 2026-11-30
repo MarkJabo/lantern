@@ -121,9 +121,11 @@ SETTINGS_SCHEMA = [
              "mixed down to stereo when the TV takes only stereo."},
     {"group": "Audio", "key": "audio_on_host", "label": "Also play sound on the PC", "type": "bool",
      "default": False, "flag": "--audio-on-host", "noflag": "--no-audio-on-host"},
-    {"group": "Input", "key": "multi_controller", "label": "Multiple controllers", "type": "bool",
+    {"group": "Input", "key": "multi_controller", "label": "Separate players", "type": "bool",
      "default": True, "flag": "--multi-controller", "noflag": "--no-multi-controller",
-     "hint": "Each controller is its own player in the game."},
+     "hint": "On: when two or more controllers are in use as a game starts (each pressed something in the "
+             "last 2 minutes), each one is its own player. Otherwise every controller controls player 1, so the "
+             "controller you pick up, even mid-game, works in single-player games. Off: always player 1."},
     {"group": "Input", "key": "swap_buttons", "label": "Swap A/B and X/Y", "type": "bool",
      "default": False, "flag": "--swap-gamepad-buttons", "noflag": "--no-swap-gamepad-buttons",
      "hint": "For Nintendo-style layouts."},
@@ -1451,6 +1453,20 @@ def bt_signal():
 SPEAKERS = lantern_speakers.Speakers(log=log, mock=MOCK)
 
 
+PLAYER_WINDOW_S = 120
+
+
+def players_in_use():
+    """Controllers someone pressed something on in the last 2 minutes. With
+    fewer than two, a game gets one player that every controller drives
+    (Moonlight's single-controller mode): single-player games only listen to
+    player 1, and a controller connected mid-game would otherwise become
+    player 2 and do nothing."""
+    if MOCK or not INPUT.available:
+        return 2  # can't tell: keep separate players, as before
+    return sum(1 for p in INPUT.status().get("pads", []) if p.get("idle_s", 1e9) < PLAYER_WINDOW_S)
+
+
 def dolby_card(settings):
     """The ALSA card to send this stream's 5.1 to as Dolby Digital, or None
     (PCM as usual: the setting is off, the stream is stereo, or the TV doesn't
@@ -1931,6 +1947,12 @@ class Handler(BaseHTTPRequestHandler):
                     ok, msg = quit_app(b["address"])
                     if not ok:
                         return self.send_json({"error": msg}, 502)
+                if settings.get("multi_controller", True):
+                    n = players_in_use()
+                    if n < 2:
+                        settings["multi_controller"] = False
+                    log(f"launch {b['app']}: {n} controller(s) in use: "
+                        f"{'each one is its own player' if n >= 2 else 'every controller is player 1'}")
                 dd_card = dolby_card(settings)
                 if dd_card is not None:
                     settings["audio"] = "5.1-surround"  # Dolby Digital carries up to 5.1

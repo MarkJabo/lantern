@@ -322,6 +322,19 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
   transition: transform .3s var(--ease), opacity .3s; will-change: transform, opacity; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
 .toast.bad { background: var(--bad); }
+/* Controller connected / disconnected: a pill at the bottom centre, with the
+   controller's shape, name, signal and battery. */
+.padpop { position: fixed; z-index: 91; left: 50%; bottom: 3rem; transform: translate(-50%, 2.5rem); opacity: 0;
+  display: flex; align-items: center; gap: 1rem; padding: .8rem 1.6rem .8rem .9rem; border-radius: 99rem;
+  background: rgba(22, 19, 26, .94); border: 1px solid var(--line); box-shadow: 0 1rem 2.5rem rgba(0,0,0,.5);
+  transition: opacity .25s, transform .35s var(--ease); pointer-events: none; }
+.padpop.show { opacity: 1; transform: translate(-50%, 0); }
+.padpop .ring { width: 3rem; height: 3rem; border-radius: 50%; display: grid; place-items: center;
+  background: radial-gradient(circle, rgba(245,183,92,.28), rgba(245,183,92,.06) 70%); color: var(--amber-hot); }
+.padpop.off .ring { background: rgba(255,255,255,.06); color: var(--dim); }
+.padpop .ring .pad-ico { width: 1.8rem; height: 1.8rem; }
+.padpop .t { font-size: 1.1rem; font-weight: 600; }
+.padpop .s { font-size: .9rem; color: var(--dim); margin-top: .15rem; display: flex; gap: .6rem; align-items: center; }
 
 /* ------------------------------------------------ "wants to connect" card */
 .offer { position: fixed; z-index: 45; right: 3rem; bottom: 3rem; width: 30rem; background: var(--ink-2); border: 1px solid rgba(245,183,92,.4);
@@ -480,6 +493,7 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 <div id="saver"><canvas id="saver-canvas" width="320" height="180"></canvas></div>
 <div id="sleep"><div class="msg"><i></i><span>Asleep. Press any button to wake Lantern.</span></div></div>
 <div class="toast" id="toast"></div>
+<div class="padpop" id="padpop" role="status" aria-live="polite"></div>
 <div id="volind" aria-live="polite"></div>
 
 <script>
@@ -508,6 +522,29 @@ function toast(msg, bad = false, silent = false) {
   t.textContent = msg; t.className = "toast show" + (bad ? " bad" : "");
   if (bad && !silent) Sound.play("error");
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = "toast", 3600);
+}
+// Controller connected / disconnected: the pill at the bottom centre. Signal
+// and battery fill in when the Pi has them (a moment after connecting).
+let padPopTimer, padPopFill;
+function padPopup(p, connected) {
+  const el = $("#padpop");
+  const paint = () => {
+    const live = (S.input.pads || []).find(x => x.mac && x.mac === p.mac) || p;
+    const x = (p.mac && (S.padExtras || {})[p.mac]) || {};
+    const b = live.battery || x.battery, sg = x.signal;
+    const bits = connected ? [
+      sg ? `<span class="padsig b${sg.bars}${sg.weak ? " weak" : ""}"><i></i><i></i><i></i><i></i></span>` : "",
+      b ? `${b.level}% battery${b.charging ? ", charging" : ""}` : "",
+    ].filter(Boolean) : [];
+    el.className = "padpop show" + (connected ? "" : " off");
+    const short = shortName(live.name), label = /^xbox$/i.test(short) ? "Xbox controller" : short;
+    el.innerHTML = `<span class="ring">${padIcon(live)}</span><span><div class="t">${esc(label)} ${connected ? "connected" : "disconnected"}</div>${
+      bits.length ? `<div class="s">${bits.join("")}</div>` : ""}</span>`;
+  };
+  paint();
+  clearTimeout(padPopTimer); clearTimeout(padPopFill);
+  if (connected) padPopFill = setTimeout(async () => { await refreshState(); if (el.classList.contains("show")) paint(); }, 1500);
+  padPopTimer = setTimeout(() => { el.className = "padpop" + (connected ? "" : " off"); }, 4000);
 }
 // "DualSense Wireless Controller" -> "DualSense"
 const shortName = n => (String(n || "").replace(/\s*wireless controller$/i, "").trim() || "Controller");
@@ -984,8 +1021,8 @@ function connectEvents() {
     S.input = d;
     const now = new Map(d.pads.map(p => [p.mac + p.name, p]));
     // Bluetooth pads get their toast from the "bt" event; this covers USB.
-    for (const [k, p] of before) if (!now.has(k) && !p.bluetooth) { toast(`${shortName(p.name)} unplugged`, true, true); Sound.play("disconnect"); }
-    for (const [k, p] of now) if (!before.has(k) && !p.bluetooth) { toast(`${shortName(p.name)} connected`); Sound.play("connect"); }
+    for (const [k, p] of before) if (!now.has(k) && !p.bluetooth) { padPopup(p, false); Sound.play("disconnect"); }
+    for (const [k, p] of now) if (!before.has(k) && !p.bluetooth) { padPopup(p, true); Sound.play("connect"); }
     if (!d.pads.length) releaseAll("pad");
     renderStatus();
     if (fam !== d.family) renderHints();
@@ -994,8 +1031,10 @@ function connectEvents() {
   });
   on("volume", d => { S.volume = d; paintVolume(d.source === "key"); });
   on("bt", d => {
-    if (d.event === "disconnected") { toast(`${shortName(d.name)} disconnected`, true, true); if (d.controller !== false) Sound.play("disconnect"); }
-    else if (d.event === "connected") { toast(`${shortName(d.name)} connected`); if (d.controller !== false) Sound.play("connect"); }
+    const isPad = d.controller !== false;
+    const pad = { name: d.name, mac: d.mac, family: /xbox/i.test(d.name || "") ? "xbox" : /dualsense|dualshock|playstation/i.test(d.name || "") ? "ps" : "" };
+    if (d.event === "disconnected") { if (isPad) { padPopup(pad, false); Sound.play("disconnect"); } else toast(`${shortName(d.name)} disconnected`, true, true); }
+    else if (d.event === "connected") { if (isPad) { padPopup(pad, true); Sound.play("connect"); } else toast(`${shortName(d.name)} connected`); }
     scheduleBTRefresh(d.event === "found" ? 600 : 150);
   });
   on("btpair", d => { S.btPair = d; updateBTPairModal(); });

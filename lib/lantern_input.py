@@ -278,7 +278,7 @@ class InputBridge:
             devs = list(self.devices.values())
         now = time.monotonic()
         pads = [{"name": d.name, "mac": d.uniq, "bluetooth": d.bluetooth, "family": d.family,
-                 "battery": d.battery(), "quiet_s": round(now - d.last_event, 1), "live": d.live,
+                 "battery": d.battery(), "quiet_s": round(now - d.last_event, 1), "idle_s": round(now - getattr(d, "last_input", d.last_event), 1), "live": d.live,
                  "link": self.link_stats(d.uniq)}
                 for d in devs if d.kind == "pad"]
         hint = None
