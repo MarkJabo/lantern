@@ -154,7 +154,7 @@ SETTINGS_SCHEMA = [
      "options": ["standard", "large", "larger"], "default": "large",
      "hint": "How big text and buttons are on the TV."},
     {"group": "Home screen", "key": "sort", "label": "Sort games", "type": "choice",
-     "options": ["recent", "most", "az", "za"], "default": "recent",
+     "options": ["recent", "most", "added", "az", "za"], "default": "recent",
      "hint": "How the shelf is ordered. Favorites always come first. Also on the Sort chip above the games."},
     {"group": "Home screen", "key": "clock", "label": "Clock", "type": "choice",
      "options": ["12-hour", "24-hour"], "default": "12-hour",
@@ -1432,8 +1432,40 @@ def bt_signal():
     if MOCK:
         return {d["mac"]: lantern_hci.strength(random.randint(-86, -52), 0x80)
                 for d in BT.devices() if d["connected"]}
-    return {mac: lantern_hci.strength(raw, ltype)
-            for mac, (raw, ltype) in lantern_hci.rssi_all(bt_adapter_index()).items()}
+    idx = bt_adapter_index()
+    if idx not in _CHIP:
+        _CHIP[idx] = lantern_hci.manufacturer(idx)
+    absolute = _CHIP[idx] in lantern_hci.ABSOLUTE_RSSI
+    return {mac: lantern_hci.strength(raw, ltype, absolute)
+            for mac, (raw, ltype) in lantern_hci.rssi_all(idx).items()}
+
+
+_CHIP = {}  # adapter index -> chip manufacturer (Bluetooth SIG company ID)
+_EXTRAS = {"at": 0, "data": {}}
+
+
+def pad_extras():
+    """{MAC: {"signal": {...} | None, "battery": {"level", "charging"} | None}} for the
+    top bar: each connected Bluetooth controller's signal, and its battery from
+    BlueZ for controllers whose kernel driver doesn't report one (an Xbox
+    controller over Bluetooth LE reports it through the GATT Battery Service).
+    Read at most every 10 s; never during a game."""
+    now = time.time()
+    if now - _EXTRAS["at"] < 10 or POWER.mode == "stream":
+        return _EXTRAS["data"]
+    try:
+        sig = bt_signal()
+        out = {}
+        for d in BT.devices():
+            if d.get("connected") and d.get("controller"):
+                b = d.get("battery")
+                out[d["mac"]] = {"signal": sig.get(d["mac"]),
+                                 "battery": {"level": int(b), "charging": False} if isinstance(b, (int, float)) else None}
+        _EXTRAS.update(at=now, data=out)
+    except Exception as e:
+        log(f"pad extras: {e!r}")
+        _EXTRAS["at"] = now
+    return _EXTRAS["data"]
 
 
 def bt_links():
@@ -1533,7 +1565,8 @@ def host_key(address):
 
 CEC = lantern_cec.CEC(log=log, mock=MOCK)
 DISPLAY = lantern_display.Display(mock=MOCK)
-VOLUME = lantern_volume.Volume(CEC, hub, load_settings, log=log, mock=MOCK)
+VOLUME = lantern_volume.Volume(CEC, hub, load_settings, log=log, mock=MOCK,
+                               memory=str(STATE_DIR / "audio-system.json"))
 
 
 def _on_volume_key(key, repeat):
@@ -1745,7 +1778,8 @@ class Handler(BaseHTTPRequestHandler):
                 st = load_state()
                 return self.send_json({"hosts": hosts_with_status(), "system": system_info(),
                                        "settings": load_settings(), "schema": SETTINGS_SCHEMA,
-                                       "input": INPUT.status(), "power": POWER.status(),
+                                       "input": INPUT.status(), "pad_extras": pad_extras(),
+                                       "power": POWER.status(),
                                        "cec": CEC.status(), "update": update_summary(),
                                        "display": display_status(),
                                        "first_run": first_run(), "onboarding": st.get("onboarding"),
@@ -1786,7 +1820,7 @@ class Handler(BaseHTTPRequestHandler):
                 ids = APP_IDS.get(address, {})
                 ART.want(hk, address, [(ids.get(a), a) for a in apps])
                 art = {a: ART.lookup(hk, a) for a in apps} if load_settings().get("art", True) else {}
-                lib = LIBRARY.for_host(hk)
+                lib = LIBRARY.note_apps(hk, apps)  # also remembers when each game first appeared
                 return self.send_json({"apps": apps, "art": {k: v for k, v in art.items() if v},
                                        "host_key": hk, "running": running_app(address),
                                        "library": {a: lib[a] for a in apps if a in lib}})

@@ -12,6 +12,7 @@ All changes go through one worker thread: key repeats and slider moves pile
 up as a pending change, and the worker sends them as fast as the bus allows.
 """
 
+import json
 import os
 import re
 import subprocess
@@ -21,6 +22,8 @@ import time
 CEC_AUDIO = "5"
 PI_STEP = 5           # percent per step on the Pi's own output
 PROBE_EVERY = 300     # seconds between checks of whether CEC volume works
+RETRY_EVERY = 20      # while a known audio system isn't answering
+REMEMBER_S = 30 * 86400  # an audio system that answered within this is still there
 
 
 def parse_audio_status(text):
@@ -40,8 +43,12 @@ def parse_wpctl(text):
 
 
 class Volume:
-    def __init__(self, cec, hub, settings, log=print, mock=False):
+    def __init__(self, cec, hub, settings, log=print, mock=False, memory=None):
         self.cec = cec
+        # Where Lantern remembers that an audio system answered over CEC, so a
+        # soundbar that's asleep or slow to answer after a restart doesn't
+        # move volume to the Pi's own output.
+        self.memory = memory
         self.hub = hub
         self.settings = settings
         self.log = log
@@ -172,6 +179,17 @@ class Volume:
                 self.pi_mute(False)
                 self.log(f"volume: Pi output set to 100% (was {pi[0]}%{' muted' if pi[1] else ''}); "
                          "the soundbar's volume is controlled over HDMI-CEC")
+            self._remember()
+        elif self.settings().get("cec", True) and self._remembered():
+            # The audio system answered before: it's asleep or busy, not gone.
+            # Keep pressing its keys (the Pi's output stays at 100%), ask again soon.
+            if self.backend != "cec":
+                self.device = self._remembered()[0]
+                self.level, self.muted = None, None
+                self.log(f"volume: {self.device} isn't answering over HDMI-CEC yet; "
+                         "keeping its volume there (the Pi's output stays at 100%)")
+            self.backend = "cec"
+            self.last_probe = time.time() - PROBE_EVERY + RETRY_EVERY
         else:
             pi = self.pi_get()
             self.backend = "pipewire" if pi else None
@@ -181,6 +199,30 @@ class Volume:
         if self.backend != before:
             self.log(f"volume: using {self.backend or 'nothing'}"
                      f"{f' ({self.device})' if self.backend == 'cec' else ''}")
+
+    def _remembered(self):
+        """(name, when) of the audio system that last answered over CEC, or None."""
+        if not self.memory:
+            return None
+        try:
+            with open(self.memory) as f:
+                d = json.load(f)
+            if time.time() - float(d["at"]) < REMEMBER_S:
+                return d.get("device") or "Audio system", float(d["at"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return None
+
+    def _remember(self):
+        if not self.memory:
+            return
+        try:
+            tmp = f"{self.memory}.tmp"
+            with open(tmp, "w") as f:
+                json.dump({"device": self.device, "at": time.time()}, f)
+            os.replace(tmp, self.memory)
+        except OSError:
+            pass
 
     # ------------------------------------------------------------ worker
     def _publish(self, source):

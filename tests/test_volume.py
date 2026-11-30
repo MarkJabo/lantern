@@ -67,6 +67,10 @@ def make(cec, pi=(50, False)):
     return v
 
 
+def PROBE_EVERY_LEFT(v):
+    return lv.PROBE_EVERY - (time.time() - v.last_probe)
+
+
 def settle(v, timeout=3):
     end = time.time() + timeout
     while time.time() < end:
@@ -116,6 +120,23 @@ class CECTest(unittest.TestCase):
         for _ in range(20):
             v.step(1, "key", repeat=True)
         self.assertLessEqual(v.pending, 3)
+
+    def test_a_known_soundbar_that_doesnt_answer_keeps_cec(self):
+        import tempfile
+        mem = Path(tempfile.mkdtemp()) / "volume.json"
+        cec = FakeCEC(20)
+        v = make(cec, pi=(100, False))
+        v.memory = str(mem)
+        v._probe()
+        self.assertTrue(mem.exists())
+        # After a restart the soundbar is asleep and doesn't answer.
+        cec.answers = False
+        v2 = make(cec, pi=(100, False))
+        v2.memory = str(mem)
+        v2._probe()
+        self.assertEqual(v2.backend, "cec")
+        self.assertEqual(v2.pi_state, [100, False])  # the Pi's output is left alone
+        self.assertLess(PROBE_EVERY_LEFT(v2), 30)    # and it asks again soon
 
     def test_falls_back_to_pipewire(self):
         v = make(FakeCEC(answers=False), pi=(40, False))
