@@ -208,6 +208,16 @@ class CEC:
             self.tv_said, self.tv_said_at = phys, now
             self.tv_power = "on"
             self._set_active(phys, who)
+            if op == 0x86 and phys == self.phys:
+                # The TV chose Lantern's input. A playback device answers with
+                # Active Source; TVs forward their remote's keys to the active
+                # source only. (An acknowledgement: it turns nothing on and
+                # switches nothing; the TV already did.)
+                self._announce("the TV chose Lantern's input")
+            return
+        if op == 0x85 and init != 8:  # REQUEST_ACTIVE_SOURCE from someone else
+            if self.active_phys == self.phys and self.tv_power != "standby":
+                self._announce(f"{who} asked who is on screen, and it's Lantern")
             return
         if op == 0x82 and len(pl) >= 2:  # ACTIVE_SOURCE
             phys = self._phys(pl[0], pl[1])
@@ -230,6 +240,16 @@ class CEC:
             return
         if op == 0x90 and init == 0 and pl:  # REPORT_POWER_STATUS from the TV
             self.tv_power = "on" if pl[0] in (0, 2) else "standby" if pl[0] in (1, 3) else self.tv_power
+
+    def _announce(self, why):
+        """Broadcast Active Source for Lantern, which the TV already shows."""
+        now = time.monotonic()
+        if now - getattr(self, "_announced_at", -1e9) < 2:
+            return
+        self._announced_at = now
+        self.log(f"cec: announce Active Source ({why}; acknowledgement, not a TV-on or input switch)")
+        threading.Thread(target=self._run, args=(*self._d(), "--to", "15", "--active-source", f"phys-addr={self.phys}"),
+                         kwargs={"timeout": 5}, daemon=True).start()
 
     def _ask_who_is_on_screen(self):
         self.asked_at = time.monotonic()

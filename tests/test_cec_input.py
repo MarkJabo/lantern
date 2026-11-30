@@ -72,6 +72,27 @@ class InputTracking(unittest.TestCase):
         c.heard(TV_IS_SOURCE, now=80)
         self.assertFalse(c.input_is_us())
 
+    def test_answers_the_tv_choosing_its_input(self):
+        c = cec()
+        sent = []
+        c._announce = lambda why: sent.append(why)
+        c.heard(TV_PICKS_HDMI3, now=10)
+        self.assertEqual(sent, [])  # another input: nothing
+        c.heard(TV_PICKS_PI, now=20)
+        self.assertEqual(len(sent), 1)
+
+    def test_answers_who_is_on_screen_only_when_it_is_lantern(self):
+        c = cec()
+        sent = []
+        c._announce = lambda why: sent.append(why)
+        ask = bytes([0x0F, 0x85])  # the TV: Request Active Source
+        c.heard(TV_PICKS_HDMI3, now=10)
+        c.heard(ask, now=11)
+        self.assertEqual(sent, [])
+        c.heard(TV_PICKS_PI, now=20)  # (answered once here)
+        c.heard(ask, now=30)
+        self.assertEqual(len(sent), 2)
+
     def test_routing_change(self):
         c = cec()
         c.heard(ROUTING_TO_PI, now=10)
