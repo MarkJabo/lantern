@@ -211,6 +211,8 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 .row .grow { flex: 1; min-width: 0; }
 .row .t { font-size: 1.2rem; font-weight: 500; }
 .row .s { color: var(--dim); font-size: .95rem; margin-top: .25rem; }
+.row.dep-off .t, .row.dep-off .v { opacity: .45; }
+.row.dep-off .v .arr { visibility: hidden; }
 .row .v { color: var(--amber-hot); font-size: 1.1rem; font-variant-numeric: tabular-nums; display: flex; align-items: center; gap: .7rem; }
 .row .v .arr { color: var(--faint); opacity: 0; }
 .row:focus .v .arr { opacity: 1; }
@@ -1492,17 +1494,21 @@ function openGameMenu(tile) {
 
 // ---------- Per-game settings (from the game menu: Y / Triangle on a tile)
 let profileCtx = null;
+const FPS_HINT = "If motion feels uneven, cap the game on your PC to 60 or 120 fps.";
+const PACING_NEEDS = "Needs V-Sync: Moonlight only paces frames with V-Sync on.";
 const PROFILE_ROWS = [
   { key: "resolution", label: "Resolution" },
-  { key: "fps", label: "Frame rate" },
+  { key: "fps", label: "Frame rate", hint: FPS_HINT },
   { key: "bitrate", label: "Bitrate" },
   { key: "hdr", label: "HDR" },
+  { key: "vsync", label: "V-Sync" },
+  { key: "frame_pacing", label: "Frame pacing" },
 ];
 function fmtProfileValue(key, v) {
   if (key === "resolution") return RES_SHORT[v] || v;
   if (key === "fps") return `${v} fps`;
   if (key === "bitrate") return `${v} Mbps`;
-  if (key === "hdr") return v ? "On" : "Off";
+  if (key === "hdr" || key === "vsync" || key === "frame_pacing") return v ? "On" : "Off";
   return String(v);
 }
 function profileOptions(key) {
@@ -1528,7 +1534,7 @@ function openProfileFor(tile) {
   profileCtx = { host, app: tile.dataset.app, values: Object.assign({}, (S.profiles[host.address] || {})[tile.dataset.app] || {}) };
   openModal(`<h1>${esc(profileCtx.app)}</h1><p class="lede">Settings for this game only. Anything set to Default follows your main settings.</p>
     <div class="list" style="margin-top:1.6rem" id="prof-rows">${PROFILE_ROWS.map(r =>
-      `<button class="row f" data-padjust="${r.key}"><span class="grow"><div class="t">${r.label}</div></span><span class="v" id="pv-${r.key}"></span></button>`).join("")}</div>
+      `<button class="row f" data-padjust="${r.key}"><span class="grow"><div class="t">${r.label}</div>${r.hint || r.key === "frame_pacing" ? `<div class="s" id="ps-${r.key}">${esc(r.hint || "")}</div>` : ""}</span><span class="v" id="pv-${r.key}"></span></button>`).join("")}</div>
     <div id="prof-warn"></div>
     <div class="actions"><button class="btn primary f" id="prof-done">Done</button><button class="btn f" id="prof-reset">Use defaults for everything</button></div>`);
   $$("#prof-rows .row").forEach(r => r.onclick = () => adjustProfile(r.dataset.padjust, 1));
@@ -1539,12 +1545,17 @@ function openProfileFor(tile) {
 }
 function paintProfile() {
   if (!profileCtx) return;
+  const vsyncOn = "vsync" in profileCtx.values ? profileCtx.values.vsync : S.settings.vsync;
   for (const r of PROFILE_ROWS) {
     const set = r.key in profileCtx.values;
-    const v = set ? profileCtx.values[r.key] : S.settings[r.key];
+    let v = set ? profileCtx.values[r.key] : S.settings[r.key];
     const el = $("#pv-" + r.key); if (!el) continue;
+    const dep = r.key === "frame_pacing" && !vsyncOn;
+    if (dep) v = false;
+    el.closest(".row").classList.toggle("dep-off", dep);
+    if (r.key === "frame_pacing") $("#ps-frame_pacing").textContent = dep ? PACING_NEEDS : "";
     el.className = "v" + (set ? "" : " def");
-    el.innerHTML = `<span class="arr">‹</span>${esc(set ? fmtProfileValue(r.key, v) : `Default (${fmtProfileValue(r.key, v)})`)}<span class="arr">›</span>`;
+    el.innerHTML = `<span class="arr">‹</span>${esc(set && !dep ? fmtProfileValue(r.key, v) : dep ? "Off" : `Default (${fmtProfileValue(r.key, v)})`)}<span class="arr">›</span>`;
   }
   const w = decodeWarnings(Object.assign({}, S.settings, profileCtx.values));
   if (profileCtx.tvWarn) w.unshift(profileCtx.tvWarn);
@@ -1560,6 +1571,7 @@ async function paintProfileDisplay(ctx) {
 let profSaveTimer;
 function adjustProfile(key, delta) {
   if (!profileCtx) return;
+  if (key === "frame_pacing" && !("vsync" in profileCtx.values ? profileCtx.values.vsync : S.settings.vsync)) { Sound.play("error"); return; }
   const opts = ["default", ...profileOptions(key)];
   const cur = key in profileCtx.values ? profileCtx.values[key] : "default";
   let i = opts.findIndex(o => String(o) === String(cur)); if (i < 0) i = 0;
@@ -2174,7 +2186,17 @@ async function renderNetwork() {
 }
 
 // ---------- Settings
+// Frame pacing works only with V-Sync on (Moonlight's rule): shown off and
+// greyed out otherwise, and the saved choice comes back with V-Sync.
+function paintPacingRow() {
+  const row = $('#settings-list [data-key="frame_pacing"]'); if (!row) return;
+  const off = !S.settings.vsync;
+  row.classList.toggle("dep-off", off);
+  $(".v", row).innerHTML = fmtSetting(S.schema.find(x => x.key === "frame_pacing"), S.settings.frame_pacing);
+  const note = $("#fp-note"); if (note) note.textContent = off ? PACING_NEEDS : "";
+}
 function fmtSetting(s, v) {
+  if (s.key === "frame_pacing" && !S.settings.vsync) v = false;
   if (s.type === "bool") return `<span class="toggle ${v ? "on" : ""}"></span>`;
   if (s.labels && s.labels[v]) v = s.labels[v];
   else if (s.key === "resolution") v = RES_SHORT[v] || v;
@@ -2199,7 +2221,8 @@ function renderSettings() {
   const schema = S.schema.filter(s => !s.hidden);
   for (const s of schema) {
     if (s.group !== group) { group = s.group; html += `<h2 class="group-label">${esc(group)}</h2><div class="list">`; }
-    html += `<button class="row f" data-key="${s.key}" ${s.type !== "bool" ? `data-adjust="${s.key}"` : ""}><span class="grow"><div class="t">${esc(s.label)}</div></span><span class="v">${fmtSetting(s, S.settings[s.key])}</span></button>`;
+    const sub = s.key === "fps" ? `<div class="s">${esc(FPS_HINT)}</div>` : s.key === "frame_pacing" ? `<div class="s" id="fp-note"></div>` : "";
+    html += `<button class="row f" data-key="${s.key}" ${s.type !== "bool" ? `data-adjust="${s.key}"` : ""}><span class="grow"><div class="t">${esc(s.label)}</div>${sub}</span><span class="v">${fmtSetting(s, S.settings[s.key])}</span></button>`;
     if (s.key === "fps") html += `<button class="row f" id="set-display"><span class="ico">${ICON.tv}</span><span class="grow"><div class="t">Your TV during games</div><div class="s" id="display-status">${esc(displayLine())}</div></span>${displayTag()}</button>`;
     if (s.key === "audio_on_host") html += `<button class="row f" id="set-speakers"><span class="ico">${ICON.vol}</span><span class="grow"><div class="t">Speaker test</div><div class="s">A tone from each speaker, for stereo, 5.1 or 7.1</div></span></button>`;
     if (s.key === "cec") html += `<button class="row f" id="set-cec"><span class="ico">${ICON.tv}</span><span class="grow"><div class="t">TV connection</div><div class="s" id="cec-status">${esc(cecSummary())}</div></span></button>`;
@@ -2214,6 +2237,7 @@ function renderSettings() {
     <button class="row f" id="set-sgdb"><span class="ico">${ICON.key}</span><span class="grow"><div class="t">SteamGridDB key</div><div class="s" id="sgdb-s">${S.sgdbKeySet ? "Added. Covers can also come from SteamGridDB" : "Optional: more covers for games Steam doesn't know"}</div></span></button>
     <button class="row f" id="set-classic"><span class="ico">${ICON.moon}</span><span class="grow"><div class="t">Open classic Moonlight</div><div class="s">Every Moonlight option, in Moonlight's own menus</div></span></button></div><div style="height:30vh"></div>`;
   $("#settings-list").innerHTML = html;
+  paintPacingRow();
   $$("#settings-list [data-key]").forEach(r => {
     r.onfocus = () => explain(r.dataset.key);
     r.onclick = () => { const s = S.schema.find(x => x.key === r.dataset.key); adjustSetting(s.key, 1); };
@@ -2256,6 +2280,8 @@ function explain(key) {
   let extra = "";
   if (s.type === "range") extra = `<div class="meter"><i style="width:${((v - s.min) / (s.max - s.min)) * 100}%"></i></div>`;
   const warns = ["resolution", "fps", "codec", "hdr"].includes(key) ? decodeWarnings(S.settings) : [];
+  if (key === "frame_pacing" && !S.settings.vsync) warns.push(PACING_NEEDS + " Turn V-Sync on first.");
+  if (key === "fps") warns.push(FPS_HINT);
   const chk = S.display?.check;
   if ((key === "resolution" || key === "fps") && chk && !chk.ok && chk.message) warns.unshift(chk.message);
   $("#settings-explain").innerHTML = `<h2>${esc(s.group)}</h2><div class="big">${esc(s.label)}</div>${extra}
@@ -2266,6 +2292,7 @@ function explain(key) {
 let saveTimer;
 function adjustSetting(key, delta) {
   const s = S.schema.find(x => x.key === key); if (!s) return;
+  if (key === "frame_pacing" && !S.settings.vsync) { explain(key); Sound.play("error"); return; }
   let v = S.settings[key];
   if (s.type === "bool") v = !v;
   else if (s.type === "range") v = Math.max(s.min, Math.min(s.max, Number(v) + delta * s.step));
@@ -2275,6 +2302,7 @@ function adjustSetting(key, delta) {
   if (key === "clock") $("#clock").textContent = clockText();
   if (key === "sound_style" || key === "sounds_volume" || (key === "ui_sounds" && v)) setTimeout(() => Sound.play("select", true), 0);
   const row = $(`#settings-list [data-key="${key}"] .v`); if (row) row.innerHTML = fmtSetting(s, v);
+  if (key === "vsync") paintPacingRow();
   explain(key);
   if (key === "cec" && $("#cec-status")) $("#cec-status").textContent = cecSummary();
   clearTimeout(saveTimer);

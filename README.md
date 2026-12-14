@@ -65,11 +65,11 @@ Buttons on screen are shown as glyphs that match what's in your hand: PlayStatio
 
 A stream only looks as smooth as the TV's refresh rate: a 120 fps stream on an HDMI output running at 60 Hz shows every other frame, and Moonlight counts the rest as dropped. For each game Moonlight switches the TV to a mode that fits the stream (for example 2560x1440 at 120 Hz for a 1440p, 120 fps stream) and back to the home screen's mode afterwards. Lantern reads the modes your TV offers and, when none fits a game's frame rate at its resolution, plays the game at the highest frame rate the TV can show and says so on the launch screen. **Settings → Your TV during games** shows what will happen with your settings. The Pi 5's HDMI goes up to 4K at 60 Hz, so 120 fps needs 1440p or 1080p, and many TVs only offer 120 Hz modes once their game mode or enhanced HDMI signal setting is on for that input.
 
-New installs start with 1440p at 120 fps, 150 Mbps, HEVC with HDR, V-Sync and frame pacing off, and 5.1 sound. Lantern lowers the frame rate per game if your TV can't show it.
+New installs start with 1440p at 120 fps, 150 Mbps, HEVC with HDR, V-Sync and frame pacing off, and 5.1 sound. Lantern lowers the frame rate per game if your TV can't show it. Frame pacing only applies with V-Sync on, as in Moonlight (its own settings grey it out otherwise), so Lantern greys it out too and never passes it without V-Sync. If motion feels uneven, cap the game on your PC to 60 or 120 fps: a game running at, say, 100–115 fps into a 120 Hz TV holds some frames for two refreshes, and the Pi 5 has no variable refresh rate to absorb that.
 
 ## Per-game settings
 
-On a game, press Y / Triangle and choose **Game settings** to set resolution, frame rate, bitrate and HDR for that game only. Anything left on *Default* follows your main settings. Games with their own settings get a small badge. Lantern warns you when a choice is more than the Pi 5 can decode in hardware (for example 4K above 60 fps, or AV1). These settings are stored on the Pi in `~/.config/lantern/profiles.json`.
+On a game, press Y / Triangle and choose **Game settings** to set resolution, frame rate, bitrate, HDR, V-Sync and frame pacing for that game only. Anything left on *Default* follows your main settings. Games with their own settings get a small badge. Lantern warns you when a choice is more than the Pi 5 can decode in hardware (for example 4K above 60 fps, or AV1). These settings are stored on the Pi in `~/.config/lantern/profiles.json`.
 
 ## Games on the home screen
 

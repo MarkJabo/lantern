@@ -250,7 +250,7 @@ def save_state(**kw):
 # ---------------------------------------------------------------- per-game profiles
 # Overrides for resolution / fps / bitrate / HDR, per host and game. They live
 # in ~/.config/lantern/profiles.json on the Pi only.
-PROFILE_KEYS = ("resolution", "fps", "bitrate", "hdr")
+PROFILE_KEYS = ("resolution", "fps", "bitrate", "hdr", "vsync", "frame_pacing")
 
 
 def _profile_host_key(address):
@@ -324,6 +324,9 @@ def supported_flags():
 
 
 def stream_flags(settings):
+    # As in Moonlight: frame pacing only applies with V-Sync on (Moonlight
+    # itself uses vsync && framePacing, and its settings grey the option out).
+    settings = dict(settings, frame_pacing=bool(settings.get("frame_pacing")) and bool(settings.get("vsync")))
     known = supported_flags()
     # If --help gave us nothing, only pass the flags every version has had.
     safe_core = {"--resolution", "--fps", "--bitrate"}
