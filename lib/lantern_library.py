@@ -57,6 +57,16 @@ class Library:
                 self._write(data)
             return h
 
+    def update(self, host_key, app, fn):
+        """Change one game's entry under the lock: fn(entry) edits it in place
+        and may return a value, which is returned. The entry is saved after."""
+        with self.lock:
+            data = self._read()
+            e = data.setdefault(host_key, {}).setdefault(app, {})
+            out = fn(e)
+            self._write(data)
+            return out
+
     def record_play(self, host_key, app, now=None):
         with self.lock:
             data = self._read()

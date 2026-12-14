@@ -40,6 +40,7 @@ from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lantern_events import hub  # noqa: E402
 import lantern_art  # noqa: E402
+import lantern_autofps  # noqa: E402
 import lantern_bt  # noqa: E402
 import lantern_cec  # noqa: E402
 import lantern_display  # noqa: E402
@@ -97,7 +98,7 @@ SETTINGS_SCHEMA = [
      "flag": "--resolution", "hint": "Match your TV for the sharpest picture. 4K needs a fast PC and a network cable."},
     {"group": "Video", "key": "fps", "label": "Frame rate", "type": "choice",
      "options": ["30", "60", "90", "120"], "default": "120", "flag": "--fps",
-     "hint": "Higher is smoother and quicker to respond. Lantern checks what your TV can show at this resolution and lowers the frame rate for a game if the TV can't keep up."},
+     "hint": "Higher is smoother and quicker to respond. Lantern checks what your TV can show at this resolution and lowers the frame rate for a game if the TV can't keep up. At 120, a game that can't hold it (below 115 fps on average over a few minutes) plays at 60 from its next launch, where every frame is shown evenly; Lantern tries 120 again every 10th launch."},
     {"group": "Video", "key": "bitrate", "label": "Bitrate (Mbps)", "type": "range",
      "min": 5, "max": 150, "step": 5, "default": 150, "flag": "--bitrate", "scale": 1000,
      "hint": "Higher is sharper. With a network cable, try 30–50 at 1080p and 60–80 at 4K. Use less over Tailscale."},
@@ -109,7 +110,9 @@ SETTINGS_SCHEMA = [
     {"group": "Video", "key": "vsync", "label": "V-Sync", "type": "bool", "default": False,
      "flag": "--vsync", "noflag": "--no-vsync", "hint": "Stops tearing. Turning it off can save a few milliseconds of lag."},
     {"group": "Video", "key": "frame_pacing", "label": "Frame pacing", "type": "bool", "default": False,
-     "flag": "--frame-pacing", "noflag": "--no-frame-pacing", "hint": "Smoother motion at the cost of a little latency."},
+     "flag": "--frame-pacing", "noflag": "--no-frame-pacing",
+     "hint": "Moonlight's frame pacing needs V-Sync, and on the Pi 5 it makes no measurable difference: Moonlight "
+             "has no V-Sync timing source on the Pi's display path, so frames are shown the same way. Best left off."},
     {"group": "Video", "key": "hdr", "label": "HDR", "type": "bool", "default": True,
      "flag": "--hdr", "noflag": "--no-hdr"},
     {"group": "Audio", "key": "audio", "label": "Audio channels", "type": "choice",
@@ -1656,8 +1659,16 @@ def stream_settings(address, app):
     """Main settings with the game's own on top, and the frame rate capped to
     what the TV can show at that resolution. Returns (settings, display check)."""
     settings = load_settings()
+    prof = get_profiles(address).get(app, {}) if address and app else {}
+    settings.update(prof)  # per-game overrides win
+    auto = "off"
     if address and app:
-        settings.update(get_profiles(address).get(app, {}))  # per-game overrides win
+        # Automatic frame rate (lantern_autofps): 60 for a game that couldn't
+        # hold 120, unless its frame rate was set by hand.
+        entry = LIBRARY.for_host(host_key(address)).get(app, {})
+        fps, auto = lantern_autofps.plan(entry, settings["fps"], "fps" in prof)
+        if fps:
+            settings["fps"] = str(fps)
     try:
         chk = DISPLAY.check(settings["resolution"], settings["fps"])
     except Exception as e:
@@ -1665,7 +1676,59 @@ def stream_settings(address, app):
         chk = {"ok": True, "capped_from": None, "message": None}
     if chk.get("capped_from"):
         settings["fps"] = str(chk["fps"])
+    chk["auto"] = auto
     return settings, chk
+
+
+# ---------------------------------------------------------------- automatic frame rate
+# At launch: count it and remember where Moonlight's log is. When the stream
+# ends (the launcher is back): read Moonlight's stats for that session and let
+# lantern_autofps decide. The record is a file, so an API restart mid-stream
+# doesn't lose it.
+STREAM_RECORD = STATE_DIR / "stream-record.json"
+MOONLIGHT_LOG = STATE_DIR / "moonlight.log"
+
+
+def begin_stream_record(address, app, mode):
+    hk = host_key(address)
+    try:
+        LIBRARY.update(hk, app, lambda e: lantern_autofps.launched(e, mode))
+        offset = MOONLIGHT_LOG.stat().st_size if MOONLIGHT_LOG.exists() else 0
+        write_json(STREAM_RECORD, {"host": hk, "app": app, "mode": mode, "offset": offset, "t": time.time()})
+    except Exception as e:
+        log(f"auto fps: {e!r}")
+
+
+def _session_log(offset):
+    """Moonlight's log since offset (the session rotates it to .old at 2 MB)."""
+    def tail(p, start):
+        with open(p, "rb") as f:
+            f.seek(start)
+            return f.read(4 << 20).decode(errors="replace")
+    cur = MOONLIGHT_LOG.stat().st_size if MOONLIGHT_LOG.exists() else 0
+    if cur >= offset:
+        return tail(MOONLIGHT_LOG, offset)
+    old = MOONLIGHT_LOG.with_name(MOONLIGHT_LOG.name + ".old")
+    return (tail(old, offset) if old.exists() else "") + (tail(MOONLIGHT_LOG, 0) if cur else "")
+
+
+def finish_stream_record():
+    rec = read_json(STREAM_RECORD, None)
+    if not rec or POWER.mode == "stream":
+        return
+    try:
+        STREAM_RECORD.unlink()
+    except OSError:
+        pass
+    try:
+        sess = lantern_autofps.parse_session(_session_log(int(rec.get("offset", 0))))
+        verdict = LIBRARY.update(rec["host"], rec["app"],
+                                 lambda e: lantern_autofps.evaluate(e, sess, rec["mode"], time.time()))
+        if sess:
+            log(f"auto fps: {rec['app']}: {sess['fps']:.1f} fps shown at {sess['rate']} over {sess['secs']} s "
+                f"(mode {rec['mode']}) -> {verdict or 'no decision'}")
+    except Exception as e:
+        log(f"auto fps: {e!r}")
 
 
 def display_status():
@@ -1707,7 +1770,13 @@ def end_stream():
 
 
 POWER.end_stream = end_stream
-POWER.on_mode = lambda mode: INPUT.set_paused(mode == "stream")
+def _on_mode(mode):
+    INPUT.set_paused(mode == "stream")
+    if mode != "stream":
+        threading.Thread(target=finish_stream_record, daemon=True).start()
+
+
+POWER.on_mode = _on_mode
 POWER.wake_host = wake_selected_host
 POWER.maybe_update = maybe_auto_update
 
@@ -1913,7 +1982,8 @@ class Handler(BaseHTTPRequestHandler):
                 address, app = qs.get("address", [""])[0], qs.get("app", [""])[0]
                 if app:
                     _, chk = stream_settings(address, app)
-                    return self.send_json({"check": chk})
+                    entry = LIBRARY.for_host(host_key(address)).get(app, {})
+                    return self.send_json({"check": chk, "note": lantern_autofps.note(entry, chk.get("auto"), app)})
                 return self.send_json(display_status())
             if path == "/api/tailscale":
                 st = tailscale_status()
@@ -1966,6 +2036,9 @@ class Handler(BaseHTTPRequestHandler):
                     argv = ["python3", str(Path(__file__).resolve().parent / "lantern-surround"),
                             "--card", str(dd_card), "--", *argv]
                 hand_off("stream", argv)
+                if chk.get("auto") in ("120", "60", "retry"):
+                    log(f"launch {b['app']}: automatic frame rate: {chk['auto']}")
+                begin_stream_record(b["address"], str(b["app"]), chk.get("auto", "off"))
                 try:
                     LIBRARY.record_play(host_key(b["address"]), str(b["app"]))
                 except Exception as e:
@@ -2200,6 +2273,8 @@ def main():
     threading.Thread(target=controller_idle_loop, daemon=True, name="controller-idle").start()
     threading.Thread(target=init_pi_volume, daemon=True, name="pi-volume").start()
     threading.Thread(target=update_check_loop, daemon=True, name="update-check").start()
+    # A stream that ended while the API was down (finish_stream_record waits out a running one).
+    threading.Timer(15, finish_stream_record).start()
     if load_settings().get("cec", True):
         # Announce ourselves on HDMI-CEC as a playback device (like any streaming box).
         threading.Thread(target=CEC.register, kwargs={"reason": "Lantern started"}, daemon=True,
