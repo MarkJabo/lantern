@@ -71,6 +71,39 @@ class Tone(unittest.TestCase):
             ls.Speakers(mock=True).play("5.1", "SL")  # no side speakers in 5.1
 
 
+class SoundChoice(unittest.TestCase):
+    def setUp(self):
+        self.tv = dict(ls.parse_eld(ELD_STEREO_TV), card=1)       # stereo PCM, 5.1 only as Dolby Digital
+        self.avr = dict(ls.parse_eld(ELD_RECEIVER), card=1)       # 8-channel PCM
+        self.plain = {"formats": [], "pcm_channels": 2, "card": 1}
+
+    def test_only_what_the_tv_can_play_is_offered(self):
+        self.assertEqual(ls.sound_options(self.tv, 2), ["stereo", "surround"])
+        self.assertEqual(ls.sound_options(self.plain, 2), ["stereo"])
+        self.assertEqual(ls.sound_options(self.avr, 8), ["stereo", "surround", "pcm71"])
+        self.assertEqual(ls.sound_options(None, None), ["stereo"])
+
+    def test_surround_asks_the_pc_for_71_and_sends_dolby_digital(self):
+        self.assertEqual(ls.sound_plan("surround", self.tv, 2), {"sound": "surround", "audio": "7.1-surround", "card": 1})
+
+    def test_no_choice_leads_to_an_impossible_combination(self):
+        for tv, out in ((self.tv, 2), (self.avr, 8), (self.plain, 2), (None, None)):
+            for choice in ls.SOUND_OPTIONS:
+                p = ls.sound_plan(choice, tv, out)
+                self.assertIn(p["sound"], ls.sound_options(tv, out))
+                if p["card"] is None and p["audio"] != "stereo":
+                    self.assertGreaterEqual(out, int(p["audio"][0]) + 1)
+        self.assertEqual(ls.sound_plan("pcm71", self.tv, 2)["card"], 1)  # the nearest possible
+
+    def test_old_settings(self):
+        m = ls.migrate_sound
+        self.assertEqual(m({"audio": "7.1-surround", "surround_format": "dolby"}), "surround")
+        self.assertEqual(m({"audio": "5.1-surround", "surround_format": "pcm"}), "stereo")
+        self.assertEqual(m({"audio": "stereo", "surround_format": "dolby"}), "stereo")
+        self.assertEqual(m({"sound": "surround", "audio": "stereo"}), "surround")
+        self.assertEqual(m({}), "stereo")
+
+
 class DolbyDigital(unittest.TestCase):
     def test_takes_dolby(self):
         self.assertTrue(ls.takes_dolby(ls.parse_eld(ELD_STEREO_TV)))

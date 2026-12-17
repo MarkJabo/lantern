@@ -2285,7 +2285,7 @@ function explain(key) {
   const chk = S.display?.check;
   if ((key === "resolution" || key === "fps") && chk && !chk.ok && chk.message) warns.unshift(chk.message);
   $("#settings-explain").innerHTML = `<h2>${esc(s.group)}</h2><div class="big">${esc(s.label)}</div>${extra}
-    <p class="note" style="margin-top:1rem">${esc(s.hint || "")}</p>
+    <p class="note" style="margin-top:1rem">${esc([s.hints?.[v], s.hint].filter(Boolean).join(" "))}</p>
     ${warns.length ? `<div class="warnbox">${warns.map(x => `<p>${esc(x)}</p>`).join("")}</div>` : ""}
     <p class="note" style="margin-top:1.4rem;color:var(--faint)">${s.type === "bool" ? `Press ${kbd("a")} to turn it on or off.` : "Press left or right to change it."}</p>`;
 }
@@ -2666,9 +2666,9 @@ async function openSpeakerTest() {
     if (info.dolby && layout === "5.1")
       parts.push("Played as Dolby Digital 5.1, the way games are: each speaker should play on its own. The first tone takes a moment while the sound system switches to Dolby Digital.");
     else if (info.output_channels === 2 && layout !== "stereo") {
-      parts.push(info.dolby ? "Dolby Digital carries 5.1, so 7.1 plays as a stereo mix here." :
+      parts.push(
         "The Pi's output is stereo, so the center plays from both sides, the surround speakers from the left or right, and the subwoofer may be silent. Surround from games is mixed down the same way.");
-      if (info.takes_dolby && !info.dolby) parts.push("For real surround, set Surround to the TV to Dolby Digital 5.1 (Settings, Audio).");
+      if (info.takes_dolby && !info.dolby) parts.push("For real surround, set Sound to 5.1 surround (Settings, Audio).");
     }
     return parts.join(" ");
   };

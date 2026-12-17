@@ -114,13 +114,16 @@ SETTINGS_SCHEMA = [
              "has no V-Sync timing source on the Pi's display path, so frames are shown the same way. Best left off."},
     {"group": "Video", "key": "hdr", "label": "HDR", "type": "bool", "default": True,
      "flag": "--hdr", "noflag": "--no-hdr"},
-    {"group": "Audio", "key": "audio", "label": "Audio channels", "type": "choice",
-     "options": ["stereo", "5.1-surround", "7.1-surround"], "default": "5.1-surround", "flag": "--audio-config"},
-    {"group": "Audio", "key": "surround_format", "label": "Surround to the TV", "type": "choice",
-     "options": ["pcm", "dolby"], "default": "pcm", "labels": {"pcm": "Stereo mix", "dolby": "Dolby Digital 5.1"},
-     "hint": "Dolby Digital 5.1: the Pi encodes a game's 5.1 sound so a TV or sound system that takes surround "
-             "only as Dolby Digital plays every speaker; it adds about 0.1 s of audio delay. Stereo mix: plain PCM, "
-             "mixed down to stereo when the TV takes only stereo."},
+    {"group": "Audio", "key": "sound", "label": "Sound", "type": "choice",
+     "options": list(lantern_speakers.SOUND_OPTIONS), "default": "stereo",
+     "labels": {"stereo": "Stereo", "surround": "5.1 surround", "pcm71": "7.1 surround (PCM)"},
+     "hints": {"stereo": "Two channels, with the least delay.",
+               "surround": "Every speaker of your sound system, sent as Dolby Digital. Adds about 0.05 s of audio delay.",
+               "pcm71": "Eight channels of uncompressed sound, for receivers that take it."},
+     "hint": "Only what your TV can play is offered."},
+    # What Moonlight gets: worked out from Sound when a game starts.
+    {"group": "Audio", "key": "audio", "label": "", "type": "choice", "hidden": True,
+     "options": ["stereo", "5.1-surround", "7.1-surround"], "default": "stereo", "flag": "--audio-config"},
     {"group": "Audio", "key": "audio_on_host", "label": "Also play sound on the PC", "type": "bool",
      "default": False, "flag": "--audio-on-host", "noflag": "--no-audio-on-host"},
     {"group": "Input", "key": "multi_controller", "label": "Separate players", "type": "bool",
@@ -205,7 +208,9 @@ def write_json(path, data):
 
 def load_settings():
     saved = read_json(SETTINGS_FILE, {})
-    return {s["key"]: saved.get(s["key"], s["default"]) for s in SETTINGS_SCHEMA}
+    out = {s["key"]: saved.get(s["key"], s["default"]) for s in SETTINGS_SCHEMA}
+    out["sound"] = lantern_speakers.migrate_sound(saved)
+    return out
 
 
 def clean_setting(s, v):
@@ -1472,35 +1477,50 @@ def players_in_use():
     return sum(1 for p in INPUT.status().get("pads", []) if p.get("idle_s", 1e9) < PLAYER_WINDOW_S)
 
 
-def dolby_card(settings):
-    """The ALSA card to send this stream's 5.1 to as Dolby Digital, or None
-    (PCM as usual: the setting is off, the stream is stereo, or the TV doesn't
-    list Dolby Digital 5.1)."""
-    if MOCK or settings.get("surround_format") != "dolby" or settings.get("audio") == "stereo":
-        return None
+AUDIO_SEEN = STATE_DIR / "audio-output.json"
+
+
+def audio_output():
+    """(what the TV accepts, channels of the Pi's output). The TV's answer is
+    remembered, so the choices don't change while it's off."""
+    if MOCK:
+        return {"name": "TV", "pcm_channels": 2, "formats": [["Dolby Digital", 6], ["DTS", 6]], "card": 1}, 2
+    if POWER.mode == "stream":  # the output belongs to the game (Dolby Digital has its own sink)
+        seen = read_json(AUDIO_SEEN, {})
+        return seen.get("tv"), seen.get("out")
     tv = lantern_speakers.tv_audio()
-    if not lantern_speakers.takes_dolby(tv) or tv.get("card") is None:
-        log("audio: Dolby Digital 5.1 is on, but the TV doesn't list it; sending PCM")
-        return None
-    return tv["card"]
-AUDIO_LAYOUT = {"stereo": "stereo", "5.1-surround": "5.1", "7.1-surround": "7.1"}
+    m = re.search(r'audio\.channels = "(\d+)"', VOLUME._wpctl("inspect", "@DEFAULT_AUDIO_SINK@")[1])
+    out = int(m.group(1)) if m else None
+    seen = read_json(AUDIO_SEEN, {})
+    if tv and (tv != seen.get("tv") or (out and out != seen.get("out"))):
+        seen = {"tv": json.loads(json.dumps(tv)), "out": out or seen.get("out")}
+        write_json(AUDIO_SEEN, seen)
+    return tv or seen.get("tv"), out or seen.get("out")
+
+
+_SCHEMA = {"at": 0, "options": None}
+
+
+def settings_schema():
+    """The settings as the screen shows them: Sound offers only what this TV can play."""
+    if time.time() - _SCHEMA["at"] > 10:
+        try:
+            _SCHEMA.update(at=time.time(), options=lantern_speakers.sound_options(*audio_output()))
+        except Exception as e:
+            log(f"audio: {e!r}")
+    return [dict(s, options=_SCHEMA["options"]) if s["key"] == "sound" and _SCHEMA["options"] else s
+            for s in SETTINGS_SCHEMA]
 
 
 def speaker_info():
-    """For the speaker test: the layouts, what the TV accepts, and how many
-    channels the Pi's output has (2 = surround is mixed down to stereo)."""
-    if MOCK:
-        tv, out = {"name": "TV", "pcm_channels": 2, "formats": [["Dolby Digital", 6], ["DTS", 6]]}, 2
-    else:
-        tv = lantern_speakers.tv_audio()
-        m = re.search(r'audio\.channels = "(\d+)"', VOLUME._wpctl("inspect", "@DEFAULT_AUDIO_SINK@")[1])
-        out = int(m.group(1)) if m else None
-    st = load_settings()
-    takes = lantern_speakers.takes_dolby(tv)
-    return {"layouts": {k: lantern_speakers.names(k) for k in lantern_speakers.LAYOUTS},
-            "default": AUDIO_LAYOUT.get(st.get("audio"), "stereo"),
-            "tv": tv, "output_channels": out, "takes_dolby": takes,
-            "dolby": takes and st.get("surround_format") == "dolby"}
+    """For the speaker test: the layouts this Sound choice can play, what the
+    TV accepts, and how many channels the Pi's output has."""
+    tv, out = audio_output()
+    plan = lantern_speakers.sound_plan(load_settings()["sound"], tv, out)
+    layouts = {"stereo": ["stereo"], "surround": ["stereo", "5.1"], "pcm71": ["stereo", "5.1", "7.1"]}[plan["sound"]]
+    return {"layouts": {k: lantern_speakers.names(k) for k in layouts}, "default": layouts[-1],
+            "tv": tv, "output_channels": out, "takes_dolby": lantern_speakers.takes_dolby(tv),
+            "dolby": plan["card"] is not None}
 
 
 _CHIP = {}  # adapter index -> chip manufacturer (Bluetooth SIG company ID)
@@ -1841,7 +1861,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/state":
                 st = load_state()
                 return self.send_json({"hosts": hosts_with_status(), "system": system_info(),
-                                       "settings": load_settings(), "schema": SETTINGS_SCHEMA,
+                                       "settings": load_settings(), "schema": settings_schema(),
                                        "input": INPUT.status(), "pad_extras": pad_extras(),
                                        "power": POWER.status(),
                                        "cec": CEC.status(), "update": update_summary(),
@@ -1958,12 +1978,19 @@ class Handler(BaseHTTPRequestHandler):
                         settings["multi_controller"] = False
                     log(f"launch {b['app']}: {n} controller(s) in use: "
                         f"{'each one is its own player' if n >= 2 else 'every controller is player 1'}")
-                dd_card = dolby_card(settings)
-                if dd_card is not None:
-                    settings["audio"] = "5.1-surround"  # Dolby Digital carries up to 5.1
+                plan = lantern_speakers.sound_plan(settings["sound"], *audio_output())
+                settings["audio"], dd_card = plan["audio"], plan["card"]
+                log(f"launch {b['app']}: sound {settings['sound']}"
+                    f"{'' if plan['sound'] == settings['sound'] else ' (not possible on this TV: ' + plan['sound'] + ')'}: "
+                    f"the PC sends {plan['audio']}, the TV gets {'Dolby Digital 5.1' if dd_card is not None else 'PCM'}")
                 if not running or running["name"] != b["app"]:
                     prelaunch(b["address"], b["app"], settings)
                 argv = [MOONLIGHT, "stream", *stream_flags(settings), b["address"], b["app"]]
+                if settings["audio"] == "7.1-surround":
+                    # SDL labels 7.1's side speakers "front left/right of center" on
+                    # its PulseAudio output (they'd play in front); its PipeWire
+                    # output labels them right.
+                    argv = ["env", "SDL_AUDIODRIVER=pipewire,pulseaudio", *argv]
                 if dd_card is not None:
                     argv = ["python3", str(Path(__file__).resolve().parent / "lantern-surround"),
                             "--card", str(dd_card), "--", *argv]
@@ -2143,7 +2170,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/audio/tone":
                 if POWER.mode == "stream":
                     return self.send_json({"error": "Not during a game"}, 409)
-                card = dolby_card(dict(load_settings(), audio="5.1-surround")) if b.get("layout") == "5.1" else None
+                plan = lantern_speakers.sound_plan(load_settings()["sound"], *audio_output())
+                card = plan["card"] if b.get("layout") == "5.1" else None
                 try:
                     played =SPEAKERS.play(b.get("layout", ""), b.get("channel", ""), dolby_card=card)
                 except ValueError as e:

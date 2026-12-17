@@ -92,6 +92,55 @@ def takes_dolby(tv):
     return bool(tv) and any(n == "Dolby Digital" and c >= 6 for n, c in tv.get("formats", []))
 
 
+# ---------------------------------------------------------------- the Sound setting
+# One choice, and only what this TV can play:
+#   stereo    two channels, plain PCM
+#   surround  5.1. As Dolby Digital where the TV takes it, else as PCM if the
+#             Pi's output has 6 channels
+#   pcm71     7.1 PCM, only when the Pi's output really has 8 channels
+# For Dolby Digital the PC is asked for 7.1 and PipeWire folds it into 5.1 (the
+# sides join the rears, 3 dB down). For a 5.1 stream the PC announces a layout
+# with back speakers (0x3F), which isn't Windows' usual 5.1 (0x60F), and some
+# games then offer only stereo or headphones. 7.1 (0x63F) they all know.
+SOUND_OPTIONS = ("stereo", "surround", "pcm71")
+
+
+def sound_options(tv, out_channels):
+    out = out_channels or 2
+    opts = ["stereo"]
+    if takes_dolby(tv) or out >= 6:
+        opts.append("surround")
+    if out >= 8:
+        opts.append("pcm71")
+    return opts
+
+
+def sound_plan(choice, tv, out_channels):
+    """What a choice means here: {"audio": Moonlight's --audio-config, "card":
+    the ALSA card for Dolby Digital or None, "sound": the choice really used}."""
+    opts = sound_options(tv, out_channels)
+    if choice == "pcm71" and "pcm71" not in opts:
+        choice = "surround"
+    if choice == "surround" and "surround" not in opts:
+        choice = "stereo"
+    if choice == "pcm71":
+        return {"sound": choice, "audio": "7.1-surround", "card": None}
+    if choice == "surround":
+        if takes_dolby(tv) and tv.get("card") is not None:
+            return {"sound": choice, "audio": "7.1-surround", "card": tv["card"]}
+        return {"sound": choice, "audio": "5.1-surround", "card": None}
+    return {"sound": "stereo", "audio": "stereo", "card": None}
+
+
+def migrate_sound(saved):
+    """The Sound choice for settings saved by versions with two separate ones
+    (channels, and how surround goes to the TV). Surround without Dolby Digital
+    was mixed down to stereo on the Pi, so that's what it becomes."""
+    if saved.get("sound") in SOUND_OPTIONS:
+        return saved["sound"]
+    return "surround" if saved.get("surround_format") == "dolby" and saved.get("audio") != "stereo" else "stereo"
+
+
 # ---------------------------------------------------------------- Dolby Digital
 DD_PCM = "lantern_dd"
 # ALSA's own 5.1 channel order, which the a52 encoder expects. (WAV, ffmpeg and
