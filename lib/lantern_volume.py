@@ -251,6 +251,8 @@ class Volume:
         """A Pi audio output Lantern hasn't seen before starts at 100%, unmuted
         (PipeWire starts new outputs lower, often at 40-50%). After that its
         level is the user's."""
+        if not self.memory:
+            return  # nowhere to remember it: every check would look like the first
         name = self.pi_output()
         if not name:
             return

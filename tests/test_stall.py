@@ -50,6 +50,11 @@ class FakeDev:
         pass
 
 
+def read_raw(dev):
+    """The fake devices' waiting events in the form the real reader gives them."""
+    return [(int(e.t), round((e.t - int(e.t)) * 1e6), e.type, e.code, e.value) for e in dev.read()]
+
+
 class Hub:
     def __init__(self):
         self.events = []
@@ -62,6 +67,9 @@ class Hub:
 @unittest.skipIf(E is None, "python3-evdev not installed")
 class StallTest(unittest.TestCase):
     def setUp(self):
+        patch = mock.patch.object(lantern_input, "read_raw", read_raw)
+        patch.start()
+        self.addCleanup(patch.stop)
         self.hub = Hub()
         b = self.b = lantern_input.InputBridge(self.hub)
         b.available = True

@@ -27,7 +27,7 @@ import os
 import signal
 import subprocess
 import sys
-import tempfile
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
@@ -52,8 +52,37 @@ def sink_ready():
         return False
 
 
+class Dropouts:
+    """Logs each interruption of the audio output with its time, from aplay's
+    messages. Only logs: restarting audio in a running game could make noise,
+    so leaving and resuming the game (which builds it all anew) is up to the user."""
+
+    def __init__(self, play):
+        self.play, self.count, self.last = play, 0, ""
+        self.started = time.monotonic()
+        self.closing = False
+        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.thread.start()
+
+    def run(self):
+        for line in self.play.stderr:
+            self.last = line.strip() or self.last
+            if self.closing:
+                continue
+            at = f"{time.strftime('%Y-%m-%d %H:%M:%S')}, {(time.monotonic() - self.started) / 60:.1f} min in"
+            if "underrun" in line:
+                self.count += 1
+                if self.count <= 50:  # a broken output can report thousands
+                    say(f"audio dropout {self.count} ({at})")
+            elif line.strip():
+                say(f"audio player: {line.strip()[:200]} ({at})")
+        if not self.closing:
+            say(f"the audio player stopped by itself ({time.strftime('%Y-%m-%d %H:%M:%S')}); "
+                "leave the game and resume it to get sound back")
+
+
 def start_pipeline(card):
-    """(pw-record, aplay, aplay's stderr file) once the sink exists, or None."""
+    """(pw-record, aplay, its Dropouts log) once the sink exists, or None."""
     env = ls.dd_env(card)
     env["XDG_RUNTIME_DIR"] = ls.runtime_dir()
     props = ("{ media.class=Audio/Sink node.name=" + SINK + ' node.description="Dolby Digital 5.1"'
@@ -64,20 +93,20 @@ def start_pipeline(card):
                             "--channel-map", ",".join(ls.ALSA_ORDER_51), "--format", "s16",
                             "--latency", "10ms", "--raw", "-"],
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
-    err = tempfile.TemporaryFile(mode="w+")
     play = subprocess.Popen(["aplay", "-q", "-D", ls.DD_PCM, "-t", "raw", "-f", "S16_LE", "-c", "6",
                              "-r", "48000", f"--buffer-time={BUFFER_US}", f"--period-time={PERIOD_US}"],
-                            stdin=rec.stdout, stderr=err, env=env)
+                            stdin=rec.stdout, stderr=subprocess.PIPE, text=True, errors="replace", env=env)
     rec.stdout.close()  # aplay owns the read end
+    drops = Dropouts(play)
     for _ in range(30):
         if rec.poll() is not None or play.poll() is not None:
             break
         if sink_ready():
-            return rec, play, err
+            return rec, play, drops
         time.sleep(0.1)
+    drops.closing = True
     stop_pipeline(rec, play)
-    err.seek(0)
-    say(f"the Dolby Digital pipeline didn't start ({err.read().strip()[-200:] or 'no reason given'})")
+    say(f"the Dolby Digital pipeline didn't start ({drops.last[-200:] or 'no reason given'})")
     return None
 
 
@@ -118,12 +147,10 @@ def main(argv):
         return child.wait()
     finally:
         if pipe:
-            rec, play, err = pipe
+            rec, play, drops = pipe
+            drops.closing = True
             stop_pipeline(rec, play)
-            err.seek(0)
-            drops = err.read().count("underrun")
-            if drops:
-                say(f"{drops} audio dropout(s) during the game")
+            say(f"{drops.count} audio dropout(s) during the game")
         hold.release()
 
 

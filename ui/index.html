@@ -1334,26 +1334,11 @@ function setTileArt(address, app, url) {
 }
 const RES_SHORT = { "1280x720": "720p", "1920x1080": "1080p", "2560x1440": "1440p", "3840x2160": "4K" };
 function effectiveSettings(app, host) {
-  const prof = (S.profiles[host?.address] || {})[app] || {};
-  const s = Object.assign({}, S.settings, prof);
-  const fps = autoFps(app, host, prof);
-  if (fps) { s.fps = String(fps); s.autoFps = true; }
-  return s;
-}
-// The automatic frame rate (lantern_autofps on the Pi): 60 for a game that
-// couldn't hold 120, unless its frame rate was set by hand. null = none.
-function autoFps(app, host, prof) {
-  if (prof && "fps" in prof) return null;
-  const e = ((S.library || {})[host?.address] || {})[app] || {};
-  return String(S.settings.fps) === "120" && e.auto_fps ? e.auto_fps : null;
-}
-function lastFullSession(app, host) {
-  const e = ((S.library || {})[host?.address] || {})[app] || {};
-  return [...(e.perf || [])].reverse().find(p => p.secs >= 180 && p.rate === 120);
+  return Object.assign({}, S.settings, (S.profiles[host?.address] || {})[app] || {});
 }
 function streamSummary(app, host) {
   const s = effectiveSettings(app, host);
-  return `${RES_SHORT[s.resolution] || s.resolution} · ${s.fps} fps${s.autoFps ? " (auto)" : ""}${s.hdr ? " · HDR" : ""}`;
+  return `${RES_SHORT[s.resolution] || s.resolution} · ${s.fps} fps${s.hdr ? " · HDR" : ""}`;
 }
 const appsLoading = new Set();
 // The Refresh chip: ask the PC for its game list again (games added or removed
@@ -1413,8 +1398,7 @@ async function launch(host, app, quitRunning = false) {
   // it at a rate the TV can show. Say so before the stream starts.
   try {
     const r = await api(`/api/display?address=${encodeURIComponent(host.address)}&app=${encodeURIComponent(app)}`);
-    const notes = [r.check?.capped_from ? r.check.message : null, r.note].filter(Boolean);
-    if (notes.length) { $("#launch-sub").innerHTML = `${notes.map(n => `<span style="color:var(--amber-hot)">${esc(n)}</span><br>`).join("")}${$("#launch-sub").innerHTML}`; await sleep(3000); }
+    if (r.check?.capped_from) { $("#launch-sub").innerHTML = `<span style="color:var(--amber-hot)">${esc(r.check.message)}</span><br>${$("#launch-sub").innerHTML}`; await sleep(3000); }
   } catch { /* no check: launch as before */ }
   try { await api("/api/launch", { address: host.address, app, quit_running: quitRunning }); }
   catch (e) {
@@ -1571,16 +1555,7 @@ function paintProfile() {
     el.closest(".row").classList.toggle("dep-off", dep);
     if (r.key === "frame_pacing") $("#ps-frame_pacing").textContent = dep ? PACING_NEEDS : "";
     el.className = "v" + (set ? "" : " def");
-    let label = set && !dep ? fmtProfileValue(r.key, v) : dep ? "Off" : `Default (${fmtProfileValue(r.key, v)})`;
-    if (r.key === "fps" && !set && String(S.settings.fps) === "120") {
-      const auto = autoFps(profileCtx.app, profileCtx.host, profileCtx.values) || 120;
-      const last = lastFullSession(profileCtx.app, profileCtx.host);
-      label = `Auto: ${auto} fps`;
-      $("#ps-fps").textContent = auto === 60
-        ? `Auto chose 60${last ? `: the last full session averaged ${Math.round(last.fps)} fps at 120` : ""}. Choose 120 or 60 to fix it; Lantern tries 120 again every 10th launch.`
-        : last ? `Holds 120 (last full session: ${Math.round(last.fps)} fps). Moves to 60 by itself if it can't. ${FPS_HINT}` : `Moves to 60 by itself if this game can't hold 120. ${FPS_HINT}`;
-    } else if (r.key === "fps") $("#ps-fps").textContent = FPS_HINT;
-    el.innerHTML = `<span class="arr">‹</span>${esc(label)}<span class="arr">›</span>`;
+    el.innerHTML = `<span class="arr">‹</span>${esc(set && !dep ? fmtProfileValue(r.key, v) : dep ? "Off" : `Default (${fmtProfileValue(r.key, v)})`)}<span class="arr">›</span>`;
   }
   const w = decodeWarnings(Object.assign({}, S.settings, profileCtx.values));
   if (profileCtx.tvWarn) w.unshift(profileCtx.tvWarn);

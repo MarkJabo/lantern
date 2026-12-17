@@ -9,6 +9,13 @@ Environment=LANTERN_UI=/opt/lantern/ui
 ExecStart=/usr/bin/python3 /opt/lantern/lib/lantern-api.py
 Restart=always
 RestartSec=2
+# A leak here must never take memory from Moonlight or freeze the Pi. Where the
+# kernel's memory controller is on, systemd enforces this; Raspberry Pi OS boots
+# with it off, so lantern-api also watches itself (memory_guard_loop) and is the
+# first thing the kernel ends if memory runs out anyway.
+MemoryHigh=300M
+MemoryMax=450M
+OOMScoreAdjust=700
 
 [Install]
 WantedBy=multi-user.target

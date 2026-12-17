@@ -57,15 +57,18 @@ class Library:
                 self._write(data)
             return h
 
-    def update(self, host_key, app, fn):
-        """Change one game's entry under the lock: fn(entry) edits it in place
-        and may return a value, which is returned. The entry is saved after."""
+    def forget_keys(self, keys):
+        """Drop these keys from every entry (data of features that are gone)."""
         with self.lock:
-            data = self._read()
-            e = data.setdefault(host_key, {}).setdefault(app, {})
-            out = fn(e)
-            self._write(data)
-            return out
+            data, changed = self._read(), False
+            for host in data.values():
+                for e in host.values() if isinstance(host, dict) else ():
+                    for k in keys:
+                        if isinstance(e, dict) and e.pop(k, None) is not None:
+                            changed = True
+            if changed:
+                self._write(data)
+            return changed
 
     def record_play(self, host_key, app, now=None):
         with self.lock:

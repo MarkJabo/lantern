@@ -67,8 +67,6 @@ A stream only looks as smooth as the TV's refresh rate: a 120 fps stream on an H
 
 New installs start with 1440p at 120 fps, 150 Mbps, HEVC with HDR, V-Sync and frame pacing off, and 5.1 sound. Lantern lowers the frame rate per game if your TV can't show it. Frame pacing only applies with V-Sync on, as in Moonlight (its own settings grey it out otherwise), so Lantern greys it out too and never passes it without V-Sync. If motion feels uneven, cap the game on your PC to 60 or 120 fps: a game running at, say, 100–115 fps into a 120 Hz TV holds some frames for two refreshes, and the Pi 5 has no variable refresh rate to absorb that. Measured on a Pi 5, frame pacing makes no difference there either way (Moonlight has no V-Sync timing source on the Pi's display path), so it's best left off.
 
-**Automatic frame rate per game.** At 120 fps, Lantern reads Moonlight's own statistics after each stream. If a game averaged below 115 fps over a session of at least 3 minutes, it plays at 60 from its next launch (every frame shown for exactly two refreshes, so motion is even), and the launch screen says so once. Measured with GTA VI: frames off the even rhythm came to about 0.8 × (120 − the game's fps) per second, about 7/s at 110 fps, against about 2/s at 60. Every 10th launch at 60 tries 120 again for one session and goes back to 120 if the game now holds it. A game whose frame rate you set yourself in its game settings is never changed; there the Frame rate row shows *Auto: 60 fps* (or 120) with the reason, and choosing 60 or 120 fixes it.
-
 ## Per-game settings
 
 On a game, press Y / Triangle and choose **Game settings** to set resolution, frame rate, bitrate, HDR, V-Sync and frame pacing for that game only. Anything left on *Default* follows your main settings. Games with their own settings get a small badge. Lantern warns you when a choice is more than the Pi 5 can decode in hardware (for example 4K above 60 fps, or AV1). These settings are stored on the Pi in `~/.config/lantern/profiles.json`.
@@ -150,6 +148,8 @@ Everything personal stays on the Pi: PCs, settings and per-game settings in `~/.
 
 - `lantern logs` shows the recent logs (pairing output is in `~/.local/state/lantern/pair.log`)
 - `lantern restart` restarts the launcher
+- Memory: Lantern's service normally uses 25–60 MB. It restarts itself above 200 MB on the home screen, or above 400 MB at any time; a running game isn't affected (Moonlight is a separate service). `lantern logs` says when that happens.
+- Sound dropped out in a game with **Dolby Digital 5.1**: each dropout is logged with its time in `~/.local/state/lantern/moonlight.log` (`lantern-surround` lines). If sound doesn't come back, leave the game and resume it.
 - Install problems: `/var/log/lantern-install.log`. Update problems: `/var/log/lantern-update.log`
 - Black screen or no HEVC: set Video codec to H.264 in Settings, then check `~/.local/state/lantern/moonlight.log`
 - No sound: check that the TV is the audio output in classic Moonlight's settings (Settings → More)

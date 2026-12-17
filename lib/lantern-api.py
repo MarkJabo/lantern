@@ -40,7 +40,6 @@ from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from lantern_events import hub  # noqa: E402
 import lantern_art  # noqa: E402
-import lantern_autofps  # noqa: E402
 import lantern_bt  # noqa: E402
 import lantern_cec  # noqa: E402
 import lantern_display  # noqa: E402
@@ -98,7 +97,7 @@ SETTINGS_SCHEMA = [
      "flag": "--resolution", "hint": "Match your TV for the sharpest picture. 4K needs a fast PC and a network cable."},
     {"group": "Video", "key": "fps", "label": "Frame rate", "type": "choice",
      "options": ["30", "60", "90", "120"], "default": "120", "flag": "--fps",
-     "hint": "Higher is smoother and quicker to respond. Lantern checks what your TV can show at this resolution and lowers the frame rate for a game if the TV can't keep up. At 120, a game that can't hold it (below 115 fps on average over a few minutes) plays at 60 from its next launch, where every frame is shown evenly; Lantern tries 120 again every 10th launch."},
+     "hint": "Higher is smoother and quicker to respond. Lantern checks what your TV can show at this resolution and lowers the frame rate for a game if the TV can't keep up."},
     {"group": "Video", "key": "bitrate", "label": "Bitrate (Mbps)", "type": "range",
      "min": 5, "max": 150, "step": 5, "default": 150, "flag": "--bitrate", "scale": 1000,
      "hint": "Higher is sharper. With a network cable, try 30–50 at 1080p and 60–80 at 4K. Use less over Tailscale."},
@@ -1659,16 +1658,8 @@ def stream_settings(address, app):
     """Main settings with the game's own on top, and the frame rate capped to
     what the TV can show at that resolution. Returns (settings, display check)."""
     settings = load_settings()
-    prof = get_profiles(address).get(app, {}) if address and app else {}
-    settings.update(prof)  # per-game overrides win
-    auto = "off"
     if address and app:
-        # Automatic frame rate (lantern_autofps): 60 for a game that couldn't
-        # hold 120, unless its frame rate was set by hand.
-        entry = LIBRARY.for_host(host_key(address)).get(app, {})
-        fps, auto = lantern_autofps.plan(entry, settings["fps"], "fps" in prof)
-        if fps:
-            settings["fps"] = str(fps)
+        settings.update(get_profiles(address).get(app, {}))  # per-game overrides win
     try:
         chk = DISPLAY.check(settings["resolution"], settings["fps"])
     except Exception as e:
@@ -1676,59 +1667,7 @@ def stream_settings(address, app):
         chk = {"ok": True, "capped_from": None, "message": None}
     if chk.get("capped_from"):
         settings["fps"] = str(chk["fps"])
-    chk["auto"] = auto
     return settings, chk
-
-
-# ---------------------------------------------------------------- automatic frame rate
-# At launch: count it and remember where Moonlight's log is. When the stream
-# ends (the launcher is back): read Moonlight's stats for that session and let
-# lantern_autofps decide. The record is a file, so an API restart mid-stream
-# doesn't lose it.
-STREAM_RECORD = STATE_DIR / "stream-record.json"
-MOONLIGHT_LOG = STATE_DIR / "moonlight.log"
-
-
-def begin_stream_record(address, app, mode):
-    hk = host_key(address)
-    try:
-        LIBRARY.update(hk, app, lambda e: lantern_autofps.launched(e, mode))
-        offset = MOONLIGHT_LOG.stat().st_size if MOONLIGHT_LOG.exists() else 0
-        write_json(STREAM_RECORD, {"host": hk, "app": app, "mode": mode, "offset": offset, "t": time.time()})
-    except Exception as e:
-        log(f"auto fps: {e!r}")
-
-
-def _session_log(offset):
-    """Moonlight's log since offset (the session rotates it to .old at 2 MB)."""
-    def tail(p, start):
-        with open(p, "rb") as f:
-            f.seek(start)
-            return f.read(4 << 20).decode(errors="replace")
-    cur = MOONLIGHT_LOG.stat().st_size if MOONLIGHT_LOG.exists() else 0
-    if cur >= offset:
-        return tail(MOONLIGHT_LOG, offset)
-    old = MOONLIGHT_LOG.with_name(MOONLIGHT_LOG.name + ".old")
-    return (tail(old, offset) if old.exists() else "") + (tail(MOONLIGHT_LOG, 0) if cur else "")
-
-
-def finish_stream_record():
-    rec = read_json(STREAM_RECORD, None)
-    if not rec or POWER.mode == "stream":
-        return
-    try:
-        STREAM_RECORD.unlink()
-    except OSError:
-        pass
-    try:
-        sess = lantern_autofps.parse_session(_session_log(int(rec.get("offset", 0))))
-        verdict = LIBRARY.update(rec["host"], rec["app"],
-                                 lambda e: lantern_autofps.evaluate(e, sess, rec["mode"], time.time()))
-        if sess:
-            log(f"auto fps: {rec['app']}: {sess['fps']:.1f} fps shown at {sess['rate']} over {sess['secs']} s "
-                f"(mode {rec['mode']}) -> {verdict or 'no decision'}")
-    except Exception as e:
-        log(f"auto fps: {e!r}")
 
 
 def display_status():
@@ -1770,13 +1709,7 @@ def end_stream():
 
 
 POWER.end_stream = end_stream
-def _on_mode(mode):
-    INPUT.set_paused(mode == "stream")
-    if mode != "stream":
-        threading.Thread(target=finish_stream_record, daemon=True).start()
-
-
-POWER.on_mode = _on_mode
+POWER.on_mode = lambda mode: INPUT.set_paused(mode == "stream")
 POWER.wake_host = wake_selected_host
 POWER.maybe_update = maybe_auto_update
 
@@ -1982,8 +1915,7 @@ class Handler(BaseHTTPRequestHandler):
                 address, app = qs.get("address", [""])[0], qs.get("app", [""])[0]
                 if app:
                     _, chk = stream_settings(address, app)
-                    entry = LIBRARY.for_host(host_key(address)).get(app, {})
-                    return self.send_json({"check": chk, "note": lantern_autofps.note(entry, chk.get("auto"), app)})
+                    return self.send_json({"check": chk})
                 return self.send_json(display_status())
             if path == "/api/tailscale":
                 st = tailscale_status()
@@ -2036,9 +1968,6 @@ class Handler(BaseHTTPRequestHandler):
                     argv = ["python3", str(Path(__file__).resolve().parent / "lantern-surround"),
                             "--card", str(dd_card), "--", *argv]
                 hand_off("stream", argv)
-                if chk.get("auto") in ("120", "60", "retry"):
-                    log(f"launch {b['app']}: automatic frame rate: {chk['auto']}")
-                begin_stream_record(b["address"], str(b["app"]), chk.get("auto", "off"))
                 try:
                     LIBRARY.record_play(host_key(b["address"]), str(b["app"]))
                 except Exception as e:
@@ -2260,8 +2189,66 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+# ---------------------------------------------------------------- memory guard
+# This service needs 25-60 MB. If something ever leaks again (a library, a
+# driver binding), it must not take the Pi's memory from Moonlight: above
+# MEM_SOFT_MB it restarts itself while the launcher is showing, above MEM_HARD_MB
+# at any time, also during a game. systemd starts it again (Restart=always);
+# Moonlight runs in another service and doesn't notice. The unit also sets
+# MemoryHigh/MemoryMax, but those do nothing where the kernel's memory
+# controller is off, as it is by default on Raspberry Pi OS.
+MEM_SOFT_MB, MEM_HARD_MB = 200, 400
+
+
+def memory_mb(status="/proc/self/status"):
+    """This process's memory, including what was swapped out, in MB (None if unknown)."""
+    try:
+        with open(status) as f:
+            kb = {ln.split(":")[0]: int(ln.split()[1]) for ln in f if ln.startswith(("VmRSS:", "VmSwap:"))}
+        return sum(kb.values()) / 1024 if kb else None
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def memory_verdict(mb, mode):
+    """Why to restart now, or None."""
+    if mb is None:
+        return None
+    if mb >= MEM_HARD_MB:
+        return f"over the hard limit of {MEM_HARD_MB} MB"
+    if mb >= MEM_SOFT_MB and mode == "launcher":
+        return f"over {MEM_SOFT_MB} MB with no game running"
+    return None
+
+
+def memory_guard_loop():
+    while True:
+        time.sleep(5)
+        mb = memory_mb()
+        why = memory_verdict(mb, POWER.mode)
+        if why:
+            log(f"memory: {mb:.0f} MB, {why}: restarting Lantern's service (the game, if any, isn't touched)")
+            sys.stdout.flush()
+            os._exit(3)
+
+
+def start_in_current_mode():
+    """Started while a game is streaming (after a crash, or the memory guard):
+    begin in game mode, so controllers are never taken from Moonlight, nothing
+    scans for Bluetooth devices and no CEC registration goes out."""
+    if not MOCK and POWER._read_mode() == "stream":
+        POWER.mode = "stream"
+        INPUT.paused = True
+        log("started during a game: only watching controllers, nothing is sent to the TV")
+        return True
+    return False
+
+
 def main():
     signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+    in_game = start_in_current_mode()
+    LIBRARY.forget_keys(("auto_fps", "auto_launches", "retry_due", "auto_note", "perf"))  # a removed feature's data
+    (STATE_DIR / "stream-record.json").unlink(missing_ok=True)
     threading.Thread(target=supported_flags, daemon=True).start()  # warm the caches
     threading.Thread(target=supported_pair_flags, daemon=True).start()
     cleanup_legacy_adapter_switch()
@@ -2273,12 +2260,16 @@ def main():
     threading.Thread(target=controller_idle_loop, daemon=True, name="controller-idle").start()
     threading.Thread(target=init_pi_volume, daemon=True, name="pi-volume").start()
     threading.Thread(target=update_check_loop, daemon=True, name="update-check").start()
-    # A stream that ended while the API was down (finish_stream_record waits out a running one).
-    threading.Timer(15, finish_stream_record).start()
+    if not MOCK:
+        threading.Thread(target=memory_guard_loop, daemon=True, name="memory-guard").start()
     if load_settings().get("cec", True):
         # Announce ourselves on HDMI-CEC as a playback device (like any streaming box).
-        threading.Thread(target=CEC.register, kwargs={"reason": "Lantern started"}, daemon=True,
-                         name="cec-register").start()
+        # During a game the adapter still holds the address it got before.
+        if in_game and CEC.detect():
+            CEC.registered = True
+        else:
+            threading.Thread(target=CEC.register, kwargs={"reason": "Lantern started"}, daemon=True,
+                             name="cec-register").start()
         CEC.start_listener()  # follows which input the TV shows
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     srv.daemon_threads = True

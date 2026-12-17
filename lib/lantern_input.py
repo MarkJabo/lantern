@@ -37,6 +37,7 @@ import collections
 import glob
 import os
 import selectors
+import struct
 import threading
 import time
 
@@ -163,6 +164,34 @@ class Device:
         return set() if self.stalled else {b for _, b in self.held}
 
 
+# Reading events. Not with InputDevice.read(): python-evdev before 1.9.3 (Debian
+# and Raspberry Pi OS ship 1.9.1) leaks about 80 bytes for every event it reads.
+# A DualSense's motion sensors send ~3000 events a second, so that came to almost
+# 1 GB per hour of play, until the Pi ran out of memory. The kernel's format is a
+# plain struct, so Lantern reads it itself, which works with every version.
+_EVENT = struct.Struct("llHHi")  # struct input_event: sec, usec, type, code, value
+
+
+class InputEvent:
+    __slots__ = ("sec", "usec", "type", "code", "value")
+
+    def __init__(self, sec, usec, type_, code, value):
+        self.sec, self.usec, self.type, self.code, self.value = sec, usec, type_, code, value
+
+    def timestamp(self):
+        return self.sec + self.usec / 1e6
+
+
+def read_raw(dev):
+    """Waiting events as (sec, usec, type, code, value). Raises BlockingIOError
+    when there are none, OSError when the device is gone, like InputDevice.read()."""
+    return _EVENT.iter_unpack(os.read(dev.fd, _EVENT.size * 64))
+
+
+def read_events(dev):
+    return [InputEvent(*e) for e in read_raw(dev)]
+
+
 class Link:
     """Report timing of one controller, from a device of it that reports
     continuously while the link works (the DualSense's motion sensors)."""
@@ -181,13 +210,13 @@ class Link:
         """Read everything that arrived. True if at least one report came in."""
         got = False
         try:
-            for ev in self.dev.read():
-                if ev.type != E.EV_SYN:
+            for sec, usec, typ, code, _ in read_raw(self.dev):
+                if typ != E.EV_SYN:
                     continue
-                if ev.code == E.SYN_DROPPED:
+                if code == E.SYN_DROPPED:
                     self.synced = False
-                elif ev.code == E.SYN_REPORT:
-                    t = ev.timestamp()
+                elif code == E.SYN_REPORT:
+                    t = sec + usec / 1e6
                     if self.last is not None and self.synced:
                         self.note_gap(t, t - self.last)
                     self.last, self.synced, got = t, True, True
@@ -720,7 +749,7 @@ class InputBridge:
                 continue
             dev, copy = self.grabs[path]
             try:
-                for ev in dev.read():
+                for ev in read_events(dev):
                     if ev.type == E.EV_KEY and ev.code in self.vol_keys:
                         self._volume(ev.code, ev.value)
                         continue
@@ -740,7 +769,7 @@ class InputBridge:
         became_live = False
         resync = False
         try:
-            for ev in d.dev.read():
+            for ev in read_events(d.dev):
                 if ev.type == E.EV_SYN and ev.code == E.SYN_DROPPED:
                     d.dropping = True  # events were lost: skip to the next report, then read the state
                     continue
