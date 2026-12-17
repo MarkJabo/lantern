@@ -186,13 +186,15 @@ CODENAME="$(. /etc/os-release && echo "${VERSION_CODENAME:-bookworm}")"
 # kms++-utils: kmsprint, to read the refresh rates the TV offers.
 # libasound2-plugins: ALSA's a52 plugin, the Dolby Digital encoder for 5.1 over
 # HDMI to TVs and sound systems that take surround only as Dolby Digital.
+# rtkit: lets PipeWire run its audio threads at real-time priority. Without it
+# they compete with every other program, and sound drops out when the Pi is busy.
 # Keep this list in sync with what lantern-api imports and runs.
 CHROMIUM=chromium
 if ! dpkg -s chromium >/dev/null 2>&1 && dpkg -s chromium-browser >/dev/null 2>&1; then
   CHROMIUM=chromium-browser
 fi
 PKGS=(curl ca-certificates cage "$CHROMIUM" python3 python3-dbus python3-gi python3-evdev
-      bluez avahi-utils qrencode rfkill dkms git v4l-utils kms++-utils libasound2-plugins)
+      bluez avahi-utils qrencode rfkill dkms git v4l-utils kms++-utils libasound2-plugins rtkit)
 
 install_packages() {
   as_root apt-get update -qq -o DPkg::Lock::Timeout=900

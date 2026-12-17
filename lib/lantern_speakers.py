@@ -126,8 +126,8 @@ def _pw_env():
 
 
 def pw_card(card):
-    """(device id, active profile index, "off" profile index) of PipeWire's
-    device for an ALSA card, or None."""
+    """(device id, active profile index, "off" profile index, the profile to
+    play with) of PipeWire's device for an ALSA card, or None."""
     try:
         out = subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=8, env=_pw_env()).stdout
         objs = json.loads(out or "[]")
@@ -140,7 +140,9 @@ def pw_card(card):
             params = info.get("params") or {}
             active = (params.get("Profile") or [{}])[0].get("index")
             off = next((x.get("index") for x in params.get("EnumProfile") or [] if x.get("name") == "off"), 0)
-            return o["id"], active, off
+            play = next((x.get("index") for x in params.get("EnumProfile") or []
+                         if str(x.get("name", "")).startswith("output:")), None)
+            return o["id"], active, off, active if active not in (None, off) else play
     return None
 
 
@@ -149,6 +151,29 @@ def _set_profile(dev, index):
 
 
 MARKER = "lantern-hdmi-released"
+
+
+def output_open(card, root="/proc/asound"):
+    """Does any program have the card's playback device open? None if unknown."""
+    states = []
+    for path in glob.glob(f"{root}/card{card}/pcm*p/sub*/status"):
+        try:
+            with open(path) as f:
+                states.append(f.read().strip() != "closed")
+        except OSError:
+            pass
+    return any(states) if states else None
+
+
+def wait_output(card, want_open, secs):
+    """Wait until the card's playback device is open (or closed). True if it is."""
+    import time
+    end = time.monotonic() + secs
+    while output_open(card) is not want_open:
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.05)
+    return True
 
 
 class CardHold:
@@ -161,18 +186,27 @@ class CardHold:
         self.held = None
 
     def acquire(self):
+        """True once the card's output is really free. PipeWire can report its
+        card as off and still play through it (seen after switching it off and
+        on in quick succession), so the device itself decides, not the report."""
         found = pw_card(self.card)
         if not found:
             return False
-        dev, active, off = found
-        if active is not None and active != off:
-            with open(os.path.join(runtime_dir(), MARKER), "w") as f:
-                f.write(f"{dev} {active}\n")
+        dev, active, off, play = found
+        if play is None:
+            return output_open(self.card) is not True
+        with open(os.path.join(runtime_dir(), MARKER), "w") as f:
+            f.write(f"{dev} {play}\n")
+        self.held = (dev, play)
+        for attempt in range(3):
+            if attempt or (active == off and output_open(self.card)):
+                _set_profile(dev, play)  # bring report and reality together first
+                wait_output(self.card, True, 0.5)
             _set_profile(dev, off)
-            self.held = (dev, active)
-            import time
-            time.sleep(0.5)  # PipeWire closes the device
-        return True
+            if wait_output(self.card, False, 2) or output_open(self.card) is None:
+                return True
+        self.release()
+        return False
 
     def release(self):
         if self.held:

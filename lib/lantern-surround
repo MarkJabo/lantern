@@ -81,6 +81,23 @@ class Dropouts:
                 "leave the game and resume it to get sound back")
 
 
+RT_PRIORITY = 15  # low among real-time priorities, above every ordinary program
+
+
+def prioritize(pid):
+    """Run an audio process ahead of ordinary programs. Children don't inherit it."""
+    try:
+        os.sched_setscheduler(pid, os.SCHED_RR | os.SCHED_RESET_ON_FORK, os.sched_param(RT_PRIORITY))
+        return True
+    except (OSError, AttributeError):
+        pass
+    try:
+        os.setpriority(os.PRIO_PROCESS, pid, -11)
+        return True
+    except OSError:
+        return False
+
+
 def start_pipeline(card):
     """(pw-record, aplay, its Dropouts log) once the sink exists, or None."""
     env = ls.dd_env(card)
@@ -98,10 +115,13 @@ def start_pipeline(card):
                             stdin=rec.stdout, stderr=subprocess.PIPE, text=True, errors="replace", env=env)
     rec.stdout.close()  # aplay owns the read end
     drops = Dropouts(play)
+    if not all([prioritize(rec.pid), prioritize(play.pid)]):  # both, even if the first fails
+        say("couldn't raise the audio's priority: sound may drop out when the Pi is busy")
     for _ in range(30):
         if rec.poll() is not None or play.poll() is not None:
             break
-        if sink_ready():
+        # Both ends: the sink for Moonlight, and the player holding the HDMI output.
+        if sink_ready() and ls.output_open(card) is not False and play.poll() is None:
             return rec, play, drops
         time.sleep(0.1)
     drops.closing = True
@@ -134,6 +154,8 @@ def main(argv):
     pipe = None
     if hold.acquire():
         pipe = start_pipeline(card)
+        if not pipe and ls.wait_output(card, False, 3):  # something still had the output: once more
+            pipe = start_pipeline(card)
         if pipe:
             say(f"5.1 to the TV as Dolby Digital (card {card}, 640 kbps, {BUFFER_US // 1000} ms buffer)")
         else:

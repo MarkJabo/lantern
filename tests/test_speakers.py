@@ -91,6 +91,36 @@ class DolbyDigital(unittest.TestCase):
             samples = struct.unpack_from(f"<{(len(wav) - 44) // 2}h", wav, 44)
             self.assertEqual({i % 6 for i, v in enumerate(samples) if v}, {slot}, ch)
 
+    def test_card_reported_off_but_still_playing_is_switched_off_for_real(self):
+        import tempfile
+        from unittest import mock
+        state, calls = {"open": True}, []
+
+        def set_profile(dev, idx):
+            calls.append(idx)
+            if idx == 0 and calls[-2:] == [1, 0]:  # off only works after on
+                state["open"] = False
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(ls.os.environ, {"XDG_RUNTIME_DIR": d}), \
+                mock.patch.object(ls, "pw_card", lambda card: (49, 0, 0, 1)), \
+                mock.patch.object(ls, "_set_profile", set_profile), \
+                mock.patch.object(ls, "output_open", lambda card: state["open"]):
+            hold = ls.CardHold(1)
+            self.assertTrue(hold.acquire())
+            self.assertEqual(calls, [1, 0])
+            hold.release()
+            self.assertEqual(calls, [1, 0, 1])  # and the launcher gets its sound back
+
+    def test_knows_when_the_output_is_still_taken(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            st = Path(d, "card1/pcm0p/sub0")
+            st.mkdir(parents=True)
+            self.assertIsNone(ls.output_open(1, d))
+            (st / "status").write_text("closed\n")
+            self.assertIs(ls.output_open(1, d), False)
+            (st / "status").write_text("state: RUNNING\nowner_pid   : 1270\n")
+            self.assertIs(ls.output_open(1, d), True)
+
     def test_lead_in_is_silent(self):
         wav = ls.tone("5.1", "RL", seconds=0.1, lead=0.5)
         samples = struct.unpack_from(f"<{(len(wav) - 44) // 2}h", wav, 44)
@@ -111,8 +141,9 @@ class DolbyDigital(unittest.TestCase):
                 mock.patch.dict(ls.os.environ, {"XDG_RUNTIME_DIR": d}), \
                 mock.patch.object(ls.subprocess, "run", return_value=mock.Mock(stdout=dump)), \
                 mock.patch.object(ls, "_set_profile", lambda dev, idx: calls.append((str(dev), str(idx)))), \
+                mock.patch.object(ls, "output_open", lambda card: False), \
                 mock.patch("time.sleep"):
-            self.assertEqual(ls.pw_card(1), (49, 1, 0))
+            self.assertEqual(ls.pw_card(1), (49, 1, 0, 1))
             hold = ls.CardHold(1)
             hold.acquire()  # ...and the process dies here
             self.assertEqual(calls, [("49", "0")])

@@ -21,6 +21,10 @@ UtmpMode=user
 ExecStart=/opt/lantern/lib/lantern-session
 Restart=on-failure
 RestartSec=2
+# Audio may run ahead of everything else, at a low real-time priority, so a busy
+# Pi doesn't interrupt the sound (lantern-surround asks for it for its player).
+LimitRTPRIO=20
+LimitNICE=-11
 
 [Install]
 WantedBy=multi-user.target
