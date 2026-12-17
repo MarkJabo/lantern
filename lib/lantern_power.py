@@ -48,6 +48,7 @@ class Power:
         self.cec = cec
         try:
             cec.on_tv_chose_us = self.tv_chose_lantern  # wakes the screen, sends nothing
+            cec.may_claim = lambda: self.state == "awake"  # idle or asleep: never the active source
         except AttributeError:
             pass
         self.settings = settings          # () -> dict of current settings

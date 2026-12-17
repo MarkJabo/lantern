@@ -9,6 +9,7 @@ Run: python3 -m unittest discover tests
 import sys
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
@@ -72,26 +73,90 @@ class InputTracking(unittest.TestCase):
         c.heard(TV_IS_SOURCE, now=80)
         self.assertFalse(c.input_is_us())
 
-    def test_answers_the_tv_choosing_its_input(self):
+    def rig(self, awake=True):
         c = cec()
-        sent = []
+        sent, later = [], []
         c._announce = lambda why: sent.append(why)
+        c._announce_later = lambda why: later.append((why, c._claim_gen))
+        c.may_claim = lambda: awake
+        return c, sent, later
+
+    def test_answers_the_tv_choosing_its_input_a_moment_later(self):
+        c, sent, later = self.rig()
         c.heard(TV_PICKS_HDMI3, now=10)
-        self.assertEqual(sent, [])  # another input: nothing
+        self.assertEqual(later, [])  # another input: nothing
         c.heard(TV_PICKS_PI, now=20)
-        self.assertEqual(len(sent), 1)
+        self.assertEqual((sent, len(later)), ([], 1))  # not at once
 
     def test_answers_who_is_on_screen_only_when_it_is_lantern(self):
-        c = cec()
-        sent = []
-        c._announce = lambda why: sent.append(why)
+        c, sent, later = self.rig()
         ask = bytes([0x0F, 0x85])  # the TV: Request Active Source
         c.heard(TV_PICKS_HDMI3, now=10)
         c.heard(ask, now=11)
         self.assertEqual(sent, [])
-        c.heard(TV_PICKS_PI, now=20)  # (answered once here)
+        c.heard(TV_PICKS_PI, now=20)
         c.heard(ask, now=30)
-        self.assertEqual(len(sent), 2)
+        self.assertEqual(len(sent), 1)
+
+    def test_idle_or_asleep_never_answers(self):
+        c, sent, later = self.rig(awake=False)
+        c.heard(TV_PICKS_PI, now=20)
+        c.heard(bytes([0x0F, 0x85]), now=30)
+        c.heard(bytes([0x4F, 0x85]), now=31)  # a box asking
+        self.assertEqual(sent, [])
+
+    def test_another_device_turning_on_wins(self):
+        # An Apple TV's One Touch Play: the TV wakes on its previous input
+        # (Lantern's), then the box says it's the active source. Lantern's
+        # pending answer is dropped.
+        import threading
+        c = cec()
+        sent = []
+        c._announce = lambda why: sent.append(why)
+        c.may_claim = lambda: True
+        c.heard(STANDBY_ALL, now=5)  # the TV was off
+        timers = []
+        with unittest.mock.patch.object(threading, "Timer", lambda d, fn: timers.append(fn) or unittest.mock.Mock()):
+            c.heard(TV_PICKS_PI, now=20)  # wakes on its last input
+            c.heard(BOX3_CLAIMS, now=21)  # the box that woke it
+        for fire in timers:
+            fire()
+        self.assertEqual(sent, [])
+        self.assertEqual(c.active_phys, "3.0.0.0")
+
+    def test_an_echo_on_a_tv_that_was_on_doesnt_cancel_the_answer(self):
+        # Switching to the Pi with the TV remote; the box repeats its old claim.
+        import threading
+        c = cec()
+        sent = []
+        c._announce = lambda why: sent.append(why)
+        c.may_claim = lambda: True
+        timers = []
+        with unittest.mock.patch.object(threading, "Timer", lambda d, fn: timers.append(fn) or unittest.mock.Mock()):
+            c.heard(TV_PICKS_PI, now=200)
+            c.heard(BOX3_CLAIMS, now=200.5)
+        timers[0]()
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(c.input_is_us())
+
+    def test_answer_goes_out_when_nobody_else_claims(self):
+        import threading
+        c = cec()
+        sent = []
+        c._announce = lambda why: sent.append(why)
+        timers = []
+        with unittest.mock.patch.object(threading, "Timer", lambda d, fn: timers.append(fn) or unittest.mock.Mock()):
+            c.heard(TV_PICKS_PI, now=20)
+        state = {"awake": False}
+        c.may_claim = lambda: state["awake"]
+        timers[0]()
+        self.assertEqual(sent, [])  # still idle 3 s later: nothing
+        state["awake"] = True
+        timers[0]()
+        self.assertEqual(len(sent), 1)
+
+    def test_address_struct_matches_the_kernel(self):
+        self.assertEqual(lantern_cec.LOG_ADDRS.size, 92)  # sizeof(struct cec_log_addrs)
 
     def test_routing_change(self):
         c = cec()

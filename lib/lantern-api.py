@@ -2036,6 +2036,10 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send_json({"error": "Lantern can't sleep during a game"}, 409)
                 elif action == "wake":
                     POWER.wake("chosen in the UI", switch_input=bool(b.get("switch_input")), trigger="user")
+                elif action == "screensaver":
+                    if POWER.mode != "launcher":
+                        return self.send_json({"error": "Not during a game"}, 409)
+                    POWER._set_state("screensaver", "chosen")
                 else:
                     return self.send_json({"error": "Unknown action"}, 400)
                 return self.send_json(POWER.status())

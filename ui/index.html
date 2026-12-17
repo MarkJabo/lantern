@@ -384,10 +384,7 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 #saver.show { display: block; }
 #saver.on { opacity: 1; }
 #saver canvas { width: 100vw; height: 100vh; display: block; opacity: .4; }
-#sleep { position: fixed; inset: 0; z-index: 85; background: #000; display: none; }
-#sleep.open { display: block; animation: fade 1.2s; }
-#sleep .msg { position: absolute; color: #3a3540; font-size: 1.1rem; display: flex; gap: .8rem; align-items: center; transition: left 2s, top 2s; }
-#sleep .msg i { width: .6rem; height: .85rem; border-radius: 50% 50% 45% 45%; background: #6b4a24; }
+body.saver-on #toast, body.saver-on .padpop, body.saver-on #volind, body.saver-on #scrim { visibility: hidden; }
 </style>
 </head>
 <body class="on-play">
@@ -493,7 +490,6 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
 <div class="layer" id="moment"></div>
 <div class="launching" id="launching"><div><div class="flame"></div><h1 id="launch-title"></h1><p class="lede" id="launch-sub" style="margin:0 auto"></p></div></div>
 <div id="saver"><canvas id="saver-canvas" width="320" height="180"></canvas></div>
-<div id="sleep"><div class="msg"><i></i><span>Asleep. Press any button to wake Lantern.</span></div></div>
 <div class="toast" id="toast"></div>
 <div class="padpop" id="padpop" role="status" aria-live="polite"></div>
 <div id="volind" aria-live="polite"></div>
@@ -2712,19 +2708,26 @@ function auditionAdjust(what, d) {
 // upscale does the blurring for free, and drawing 320x180 is nearly no work.
 // Each blob moves on sums of sines with unrelated frequencies, so the picture
 // never settles into a repeating pattern (nothing can burn in).
+// The only idle visual (screensaver, and asleep while the TV stays on): soft
+// light that travels across the whole screen and slowly changes colour, so
+// nothing stays in one place (burn-in). Drawn on a 320x180 canvas that the GPU
+// scales up: a handful of gradients a frame, cheap at 60 fps even at 4K.
 const Saver = {
-  on: false, raf: 0, last: 0, t0: performance.now(), timers: [],
+  on: false, raf: 0, t0: performance.now(), timers: [],
+  // Each blob: its own slow paths across the screen (periods in seconds), hue and drift.
   blobs: [
-    { c: [245, 183, 92], r: .42, f: [.0211, .0157, .0093, .0131], p: [0, 1.3, 2.1, .4] },
-    { c: [226, 109, 61], r: .38, f: [.0137, .0189, .0071, .0113], p: [2.2, .2, 1.1, 3] },
-    { c: [91, 58, 140], r: .55, f: [.0097, .0121, .0163, .0059], p: [4.1, 2.7, .3, 1.9] },
-    { c: [62, 34, 104], r: .5, f: [.0173, .0083, .0109, .0147], p: [1.4, 3.6, 2.5, .8] },
-    { c: [255, 140, 70], r: .3, f: [.0251, .0199, .0139, .0181], p: [3.3, 4.4, 1.7, 2.2] },
+    // Lantern's palette: amber, ember, rose and violet, each shifting within its family.
+    { px: 47, py: 31, r: .36, h: 34, dh: 10, hp: 97 },
+    { px: 59, py: 43, r: .32, h: 14, dh: 12, hp: 131 },
+    { px: 71, py: 37, r: .44, h: 268, dh: 18, hp: 113 },
+    { px: 53, py: 61, r: .40, h: 318, dh: 22, hp: 149 },
+    { px: 83, py: 29, r: .28, h: 24, dh: 14, hp: 89 },
   ],
   start() {
     if (this.on) return;
     this.on = true;
     closeMoment(); hideOffer();
+    document.body.classList.add("saver-on");             // nothing on top of it: toasts, popups, volume
     const app = $("#app"), sv = $("#saver");
     app.classList.add("saver-out");                      // 1. blur + dim the launcher (3 s)
     this.timers.push(setTimeout(() => {                  // 2. cross-fade the light in over it
@@ -2739,32 +2742,35 @@ const Saver = {
     this.on = false;
     this.timers.forEach(clearTimeout); this.timers = [];
     cancelAnimationFrame(this.raf);
+    document.body.classList.remove("saver-on");
     const sv = $("#saver");
     sv.classList.remove("on", "show");
     $("#app").classList.remove("saver-out", "saver-hidden");
   },
-  loop(now) {
-    if (!this.on) return;
-    this.raf = requestAnimationFrame(t => this.loop(t));
-    if (now - this.last < 33) return; // ~30 fps is plenty for something this slow
-    this.last = now;
+  frame(t) {
     const ctx = $("#saver-canvas").getContext("2d");
-    const W = 320, H = 180, t = (now - this.t0) / 1000;
+    const W = 320, H = 180, TAU = Math.PI * 2;
     ctx.globalCompositeOperation = "source-over";
     ctx.fillStyle = "#07050a"; ctx.fillRect(0, 0, W, H);
     ctx.globalCompositeOperation = "lighter";
-    for (const b of this.blobs) {
-      const x = W * (.5 + .42 * Math.sin(t * b.f[0] + b.p[0]) * Math.cos(t * b.f[2] + b.p[2]));
-      const y = H * (.5 + .4 * Math.sin(t * b.f[1] + b.p[1]) * Math.cos(t * b.f[3] + b.p[3]));
-      const r = W * b.r * (.85 + .15 * Math.sin(t * b.f[3] * 1.7 + b.p[0]));
+    this.blobs.forEach((b, i) => {
+      // Two incommensurate sines per axis: the path wanders over the whole
+      // screen and past its edges, and never repeats exactly.
+      const x = W * (.5 + .55 * Math.sin(TAU * t / b.px + i) + .12 * Math.sin(TAU * t / (b.px * .37) + 2 * i));
+      const y = H * (.5 + .55 * Math.sin(TAU * t / b.py + 3 * i) + .12 * Math.cos(TAU * t / (b.py * .41) + i));
+      const r = W * b.r * (.85 + .15 * Math.sin(TAU * t / (b.px * .53) + i));
+      const hue = b.h + b.dh * Math.sin(TAU * t / b.hp + i);
       const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-      const [R, G, B] = b.c;
-      g.addColorStop(0, `rgba(${R},${G},${B},.55)`); g.addColorStop(.5, `rgba(${R},${G},${B},.22)`); g.addColorStop(1, `rgba(${R},${G},${B},0)`);
+      g.addColorStop(0, `hsla(${hue},80%,58%,.6)`); g.addColorStop(.5, `hsla(${hue},80%,50%,.24)`); g.addColorStop(1, `hsla(${hue},80%,45%,0)`);
       ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-    }
+    });
+  },
+  loop(now) {
+    if (!this.on) return;
+    this.raf = requestAnimationFrame(t => this.loop(t));
+    this.frame((now - this.t0) / 1000);
   },
 };
-let sleepMsgTimer;
 function applyPower(p) {
   const prev = S.power.state;
   S.power = Object.assign({}, S.power, p);
@@ -2773,21 +2779,11 @@ function applyPower(p) {
     if (p.state === "awake") S.wokeAt = Date.now();
     releaseAll();
   }
-  if (p.state === "screensaver") Saver.start(); else Saver.stop();
+  // One idle visual: the screensaver, also while asleep (the TV is usually
+  // off then; when it was left on, this is what it shows).
+  if (p.state === "screensaver" || p.state === "asleep") Saver.start(); else Saver.stop();
   applyMotion();
-  const sl = $("#sleep");
-  if (p.state === "asleep") {
-    if (!sl.classList.contains("open")) {
-      closeMoment(); hideOffer();
-      sl.classList.add("open");
-      // The message drifts once a minute, in case the TV didn't turn off.
-      const place = () => { const m = $("#sleep .msg"); m.style.left = (5 + Math.random() * 60) + "vw"; m.style.top = (10 + Math.random() * 75) + "vh"; };
-      place(); clearInterval(sleepMsgTimer); sleepMsgTimer = setInterval(place, 60000);
-    }
-  } else if (sl.classList.contains("open")) {
-    sl.classList.remove("open"); clearInterval(sleepMsgTimer);
-    refreshState(); refreshBT();
-  }
+  if (prev === "asleep" && p.state !== "asleep") { refreshState(); refreshBT(); }
   renderStatus();
 }
 

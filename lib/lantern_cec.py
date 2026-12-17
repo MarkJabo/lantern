@@ -11,13 +11,30 @@ just mean tv_on()/tv_off() do nothing and status() says why.
 
 import glob
 import re
+import struct
+import os
 import shutil
 import subprocess
 import threading
 import time
 
+try:
+    import fcntl
+except ImportError:  # not Linux (mock mode on a dev PC)
+    fcntl = None
+
 
 # Logical addresses as the HDMI-CEC standard assigns them.
+# struct cec_log_addrs (linux/cec.h) and its ioctls ('a' 3 get, 'a' 4 set).
+LOG_ADDRS = struct.Struct("<4sHBBII15s4s4s4s48sx")
+CEC_ADAP_G_LOG_ADDRS = (2 << 30) | (LOG_ADDRS.size << 16) | (ord("a") << 8) | 3
+CEC_ADAP_S_LOG_ADDRS = (3 << 30) | (LOG_ADDRS.size << 16) | (ord("a") << 8) | 4
+# Playback devices claim address 4 first, then 8, then 11. Most streaming boxes
+# hold 4, and one that's asleep may not answer for it: Lantern claiming it then
+# would share it with that box once it wakes (the TV gets confused, and Lantern's
+# kernel drops the box's messages as its own). So Lantern asks for 8 first.
+PREFERRED_LA = 8
+
 CEC_ROLES = {0: "the TV", 1: "recorder 1", 2: "recorder 2", 3: "tuner 1", 4: "playback device 1",
              5: "the audio system", 6: "tuner 2", 7: "tuner 3", 8: "playback device 2", 9: "recorder 3",
              10: "tuner 4", 11: "playback device 3", 14: "a specific-use device", 15: "unregistered"}
@@ -41,8 +58,14 @@ class CEC:
         self.tv_said_at = 0.0            # monotonic time of the TV's last routing message
         self.tv_said = None
         self.asked_at = -1e9             # monotonic time Lantern last asked "who's on screen?"
+        self.log_addr = 8           # the kernel's choice; read back when registering
         self.listening = False
         self.on_tv_chose_us = None  # () -> None: the TV switched to Lantern's input
+        # () -> bool: may Lantern say it's the active source right now? Only while
+        # awake: idle or asleep, another device turning on must always win.
+        self.may_claim = lambda: True
+        self._claim_gen = 0         # bumped by every other device's claim: cancels a pending one
+        self.tv_woke_at = -1e9      # when the TV last came out of standby (heard on the bus)
 
     # ------------------------------------------------------------ helpers
     def _run(self, *args, timeout=6):
@@ -78,6 +101,25 @@ class CEC:
         self.last_error = "No TV found on either HDMI port"
         return False
 
+    def _prefer_address(self, la):
+        """Register again with `la` as the address to try first (the kernel
+        tries the last one it held first, then its usual list). Returns the
+        address held."""
+        fd = os.open(f"/dev/cec{self.dev}", os.O_RDWR)
+        try:
+            buf = bytearray(LOG_ADDRS.size)
+            fcntl.ioctl(fd, CEC_ADAP_G_LOG_ADDRS, buf)
+            f = list(LOG_ADDRS.unpack(bytes(buf)))
+            if f[3] == 0 or f[0][0] == la:
+                return f[0][0] if f[3] else None
+            fcntl.ioctl(fd, CEC_ADAP_S_LOG_ADDRS, bytearray(LOG_ADDRS.size))  # unconfigure
+            f[0], f[1] = bytes([la, 0xFF, 0xFF, 0xFF]), 0
+            buf = bytearray(LOG_ADDRS.pack(*f))
+            fcntl.ioctl(fd, CEC_ADAP_S_LOG_ADDRS, buf)  # waits until it's claimed
+            return LOG_ADDRS.unpack(bytes(buf))[0][0]
+        finally:
+            os.close(fd)
+
     def _d(self):
         return ["-d", str(self.dev)]
 
@@ -95,6 +137,12 @@ class CEC:
             self.log(f"cec: register as a playback device (reason: {reason}; no power or input command)")
             code, out = self._run(*self._d(), "--playback", "--osd-name", "Lantern")
             self.registered = code == 0 and "Logical Address" in out
+            if self.registered:
+                try:
+                    self.log_addr = self._prefer_address(PREFERRED_LA)
+                    self.log(f"cec: Lantern is playback device at logical address {self.log_addr}")
+                except OSError as e:
+                    self.log(f"cec: couldn't ask for logical address {PREFERRED_LA}: {e}")
             if not self.registered:
                 self.last_error = "Couldn't register on HDMI-CEC: " + (out.strip().splitlines() or ["?"])[-1]
             return self.registered
@@ -206,21 +254,29 @@ class CEC:
             return
         if op in (0x86, 0x80, 0x81) and init == 0 and len(pl) >= 2:  # SET_STREAM_PATH, ROUTING_CHANGE/INFO
             phys = self._phys(pl[2], pl[3]) if op == 0x80 and len(pl) >= 4 else self._phys(pl[0], pl[1])
+            if self.tv_power == "standby":
+                self.tv_woke_at = now  # another device's One Touch Play wakes the TV on its last input first
             self.tv_said, self.tv_said_at = phys, now
             self.tv_power = "on"
             self._set_active(phys, who)
+            if op in (0x86, 0x80, 0x81) and phys == self.phys and self.on_tv_chose_us:
+                self.on_tv_chose_us()  # wakes Lantern's screen; sends nothing
             if op == 0x86 and phys == self.phys:
                 # The TV chose Lantern's input. A playback device answers with
-                # Active Source; TVs forward their remote's keys to the active
-                # source only. (An acknowledgement: it turns nothing on and
-                # switches nothing; the TV already did.)
-                self._announce("the TV chose Lantern's input")
-            if op in (0x86, 0x80, 0x81) and phys == self.phys and self.on_tv_chose_us:
-                self.on_tv_chose_us()
+                # Active Source (TVs forward their remote's keys to the active
+                # source only), but not at once: a TV turned on by another
+                # device (an Apple TV's One Touch Play) often names its previous
+                # input first, and that device must win. So 3 s later, if Lantern
+                # is awake, nobody else has claimed the screen and the TV still
+                # shows Lantern.
+                self._announce_later("the TV chose Lantern's input")
             return
-        if op == 0x85 and init != 8:  # REQUEST_ACTIVE_SOURCE from someone else
+        if op == 0x85 and not self._from_us(init):  # REQUEST_ACTIVE_SOURCE from someone else
             if self.active_phys == self.phys and self.tv_power != "standby":
-                self._announce(f"{who} asked who is on screen, and it's Lantern")
+                if self.may_claim():
+                    self._announce(f"{who} asked who is on screen, and it's Lantern")
+                else:
+                    self.log(f"cec: {who} asked who is on screen; not answering while Lantern is idle or asleep")
             return
         if op == 0x82 and len(pl) >= 2:  # ACTIVE_SOURCE
             phys = self._phys(pl[0], pl[1])
@@ -231,8 +287,14 @@ class CEC:
                 # else answers, including while it shows Lantern (which doesn't
                 # announce itself). Only the TV's own unprompted announcement counts.
                 return
-            if init != 0 and self.tv_said and phys != self.tv_said and now - self.tv_said_at < 3:
-                return  # an echo right after the TV chose another input
+            if init != 0 and self.tv_said and phys != self.tv_said and now - self.tv_said_at < 3 \
+                    and now - self.tv_woke_at >= 5:
+                # An echo right after someone chose another input on a TV that was
+                # already on. (When the TV just woke up, it's the device that woke
+                # it taking over: that one counts, and wins.)
+                return
+            if not self._from_us(init) and phys != self.phys:
+                self._claim_gen += 1  # another device took the screen: Lantern doesn't answer back
             if init == 0:
                 self.tv_said, self.tv_said_at = phys, now
             self._set_active(phys, who)
@@ -243,6 +305,23 @@ class CEC:
             return
         if op == 0x90 and init == 0 and pl:  # REPORT_POWER_STATUS from the TV
             self.tv_power = "on" if pl[0] in (0, 2) else "standby" if pl[0] in (1, 3) else self.tv_power
+
+    def _from_us(self, init):
+        return init == self.log_addr
+
+    def _announce_later(self, why, delay=3.0):
+        gen = self._claim_gen
+
+        def fire():
+            if gen != self._claim_gen:
+                self.log(f"cec: not announcing Active Source ({why}): another device took the screen")
+            elif not self.may_claim():
+                self.log(f"cec: not announcing Active Source ({why}): Lantern is idle or asleep")
+            elif self.active_phys == self.phys and self.tv_power != "standby":
+                self._announce(why)
+        t = threading.Timer(delay, fire)
+        t.daemon = True
+        t.start()
 
     def _announce(self, why):
         """Broadcast Active Source for Lantern, which the TV already shows."""
