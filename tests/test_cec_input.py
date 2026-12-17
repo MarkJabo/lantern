@@ -52,6 +52,19 @@ class InputTracking(unittest.TestCase):
         self.assertFalse(c.input_is_us())
         self.assertEqual(c.active_phys, "3.0.0.0")
 
+    def test_a_device_taking_the_screen_back_right_after_lantern_counts(self):
+        # The PS button switched the TV to Lantern; the box on HDMI 3 claims the
+        # screen straight back. The TV follows it, so Lantern must know, or the
+        # next press thinks the TV already shows Lantern and sends nothing.
+        c = cec()
+        c.dev, c.registered = 1, True
+        c.heard(BOX3_CLAIMS, now=time.monotonic() - 30)
+        with unittest.mock.patch.object(c, "_run", return_value=(0, "")):
+            c.tv_on(audio=False, reason="test")
+        self.assertTrue(c.input_is_us())
+        c.heard(BOX3_CLAIMS, now=time.monotonic() + 0.5)
+        self.assertFalse(c.input_is_us())
+
     def test_a_device_taking_the_screen_later_counts(self):
         c = cec()
         c.heard(TV_PICKS_PI, now=200)

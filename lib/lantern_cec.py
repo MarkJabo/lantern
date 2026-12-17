@@ -169,8 +169,9 @@ class CEC:
         ok1, out1 = self._run(*self._d(), "--to", "0", "--image-view-on")
         ok2, out2 = self._run(*self._d(), "--to", "15", "--active-source", f"phys-addr={self.phys}")
         if ok2 == 0:
+            # Not "the TV said": another device claiming the screen right after
+            # this is real (the TV follows the latest claim), never an echo.
             self._set_active(self.phys, "Lantern")
-            self.tv_said, self.tv_said_at = self.phys, time.monotonic()
         ok = ok1 == 0 and ok2 == 0 and "NACK" not in out1
         if ok:
             self.tv_power = "on"
@@ -292,6 +293,7 @@ class CEC:
                 # An echo right after someone chose another input on a TV that was
                 # already on. (When the TV just woke up, it's the device that woke
                 # it taking over: that one counts, and wins.)
+                self.log(f"cec: ignored {who} claiming {phys}: the TV had just chosen {self.tv_said}")
                 return
             if not self._from_us(init) and phys != self.phys:
                 self._claim_gen += 1  # another device took the screen: Lantern doesn't answer back
