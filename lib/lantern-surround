@@ -9,7 +9,7 @@ lantern_speakers). For the length of the game:
 
   Moonlight (its usual PipeWire output)
     -> a virtual 5.1 sink in PipeWire, "Dolby Digital 5.1" (pw-record)
-    -> ALSA's a52 encoder through aplay, with a 64 ms buffer
+    -> ALSA's a52 encoder through aplay, with a 48 ms buffer
     -> the HDMI card, as a Dolby Digital bitstream
 
 PipeWire gives up the HDMI card meanwhile (ALSA needs it to itself) and gets
@@ -34,7 +34,10 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import lantern_speakers as ls  # noqa: E402
 
 SINK = "lantern_dd"
-BUFFER_US = 64000   # two Dolby Digital frames: room for PipeWire's timing next to the HDMI clock
+# One and a half Dolby Digital frames. 32 ms (one frame) drops out constantly. At
+# real-time priority 48 ms had no dropouts with every core flat out; without it,
+# even 64 ms did.
+BUFFER_US = 48000
 PERIOD_US = 16000
 
 
