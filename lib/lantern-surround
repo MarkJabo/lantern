@@ -32,6 +32,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import lantern_speakers as ls  # noqa: E402
+from lantern_rt import prioritize  # noqa: E402
 
 SINK = "lantern_dd"
 # One and a half Dolby Digital frames. 32 ms (one frame) drops out constantly. At
@@ -82,23 +83,6 @@ class Dropouts:
         if not self.closing:
             say(f"the audio player stopped by itself ({time.strftime('%Y-%m-%d %H:%M:%S')}); "
                 "leave the game and resume it to get sound back")
-
-
-RT_PRIORITY = 15  # low among real-time priorities, above every ordinary program
-
-
-def prioritize(pid):
-    """Run an audio process ahead of ordinary programs. Children don't inherit it."""
-    try:
-        os.sched_setscheduler(pid, os.SCHED_RR | os.SCHED_RESET_ON_FORK, os.sched_param(RT_PRIORITY))
-        return True
-    except (OSError, AttributeError):
-        pass
-    try:
-        os.setpriority(os.PRIO_PROCESS, pid, -11)
-        return True
-    except OSError:
-        return False
 
 
 def start_pipeline(card):

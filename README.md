@@ -92,6 +92,7 @@ When you come back from a game, focus lands on the game you just left.
   - **Stereo:** two channels, with the least delay.
   - **5.1 surround:** every speaker of your sound system. Many TVs take plain PCM only in stereo and pass 5.1 on only as Dolby Digital, so the Pi encodes it (ALSA's a52 plugin, ffmpeg's AC-3 encoder, 640 kbps) and sends it over HDMI as a bitstream. That adds about 0.05 s of audio delay (a virtual 5.1 sink in PipeWire feeds the encoder with a 48 ms buffer, at real-time priority so a busy Pi doesn't interrupt it). Games see a 7.1 speaker setup, because some only offer surround then; the Pi folds it into 5.1 (the side channels join the rears, 3 dB down) without any other processing. If the encoder doesn't start, the game plays in stereo instead of silently.
   - **7.1 surround (PCM):** only on receivers that take 8 channels of uncompressed sound.
+- **No crackle.** In every Sound setting, Moonlight's audio threads run at real-time priority (`lantern_rt`, started by the session next to Moonlight). At ordinary priority a busy Pi sometimes made them miss their turn of a few milliseconds, and each miss left a tiny gap: a faint crackle, plainest in quiet music and speech, that grew over a long session. Priority changes no buffers, so it adds no delay. `moonlight.log` says when it's set (`lantern-rt` lines).
 - **Speaker test** (Settings → Audio). A tone from each speaker in turn, for stereo, 5.1 or 7.1, with what your TV says it accepts (from its HDMI EDID): how many channels of PCM, and Dolby Digital or DTS. With Dolby Digital on, 5.1 plays the same way games do. If both rear speakers play a tone meant for one of them, the sound system is spreading the surround channels itself (a surround or upmix mode); the Pi sends them separately.
 - **UI sounds.** Soft, short tones when you move, select, go back, open a menu, start a game, and when a controller connects or disconnects, synthesized in the browser (no sound files). Holding a direction thins them out and turns them down instead of rattling. They never play during a game or while Lantern sleeps. **Settings → Sounds** turns them on or off and sets their volume and style (Warm wood, Soft glass or Muted synth); **Settings → More → UI sounds** plays every sound so you can choose.
 
@@ -137,7 +138,8 @@ systemd ─ lantern-api      Python, 127.0.0.1:8737 (stdlib + python3-dbus/evdev
                    → UI writes an intent and closes the kiosk
                    → Lantern's background colour on the framebuffer
                    → moonlight-qt stream runs straight on KMS (hardware HEVC)
-                     (through lantern-surround for Dolby Digital 5.1)
+                     (through lantern-surround for Dolby Digital 5.1;
+                     lantern_rt raises its audio threads' priority)
                    → background colour, back to the UI
 ```
 

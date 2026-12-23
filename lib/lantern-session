@@ -149,10 +149,16 @@ PY
       # PlayStation controllers keep HIDAPI (adaptive triggers, rumble).
       # QT_QUICK_CONTROLS_*: Moonlight's own screens in Lantern's font and amber
       # accent (Moonlight lets both be overridden; its background is fixed).
+      # lantern_rt: the game's audio threads at real-time priority, so a busy Pi
+      # can't make them miss a turn (a faint crackle). It has to run from here:
+      # only processes inside the session may change Moonlight's scheduling.
+      python3 "$HERE/lantern_rt.py" $$ >>"$STATE/moonlight.log" 2>&1 &
+      rt=$!
       env -u WAYLAND_DISPLAY -u DISPLAY MATCH_DISPLAY_MODE_TO_VIDEO=1 SDL_JOYSTICK_HIDAPI_XBOX=0 \
         QT_QUICK_CONTROLS_CONF="$HERE/moonlight-controls.conf" QT_QUICK_CONTROLS_MATERIAL_ACCENT="#F5B75C" \
         "${argv[@]}" >>"$STATE/moonlight.log" 2>&1
       log "moonlight exited ($?)"
+      { kill "$rt"; wait "$rt"; } 2>/dev/null
       # Dolby Digital games take the HDMI card from PipeWire (lantern-surround);
       # if that run died before giving it back, give it back now.
       python3 "$HERE/lantern-surround" --restore >>"$STATE/session.log" 2>&1 || true
