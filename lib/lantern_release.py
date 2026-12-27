@@ -113,6 +113,17 @@ def latest_release_tag():
     return None
 
 
+OFFLINE = "Couldn't reach GitHub. Check the internet connection."
+
+
+def github_reachable():
+    try:
+        _get("https://github.com/", timeout=8)
+        return True
+    except Exception:
+        return False
+
+
 def resolve(channel=None):
     """{"channel", "ref", "commit", "version", "error"} for the channel's newest version.
     ref is what to download (a tag or a commit); commit may be None for a tag."""
@@ -121,7 +132,7 @@ def resolve(channel=None):
     if channel == STABLE:
         tag = latest_release_tag()
         if not tag:
-            out["error"] = "Couldn't find the newest Lantern release on GitHub"
+            out["error"] = ("Couldn't find a Lantern release on GitHub" if github_reachable() else OFFLINE)
             return out
         out["version"] = tag.lstrip("v")
         out["commit"] = commit_of(tag, f"refs/tags/{tag}")
@@ -129,7 +140,7 @@ def resolve(channel=None):
         return out
     sha = commit_of(channel, f"refs/heads/{channel}")
     if not sha:
-        out["error"] = f"Couldn't find branch {channel} on GitHub"
+        out["error"] = f"Couldn't find branch {channel} on GitHub" if github_reachable() else OFFLINE
         return out
     out["commit"] = out["ref"] = sha
     try:

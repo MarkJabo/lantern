@@ -130,6 +130,11 @@ class Resolve(unittest.TestCase):
         self.assertIsNone(r["ref"])
         self.assertTrue(r["error"])
 
+    def test_offline_says_so(self):
+        with mock.patch.object(rel, "_get", self.fake_get({})), mock.patch.object(rel, "_ls_remote", lambda ref: None):
+            self.assertEqual(rel.resolve("stable")["error"], rel.OFFLINE)
+            self.assertEqual(rel.resolve("main")["error"], rel.OFFLINE)
+
     def test_branch(self):
         routes = {
             f"https://api.github.com/repos/{rel.REPO}/commits/main": (SHA_A, ""),
