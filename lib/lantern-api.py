@@ -1734,7 +1734,6 @@ POWER.on_mode = lambda mode: INPUT.set_paused(mode == "stream")
 POWER.wake_host = wake_selected_host
 POWER.maybe_update = maybe_auto_update
 
-_usb_pads = {"keys": set()}
 CTRL_GONE = {}   # Bluetooth controller MAC -> when it disconnected
 IDLE_OFF = {}    # Bluetooth controller MAC -> when Lantern turned it off for being idle
 
@@ -1742,10 +1741,7 @@ IDLE_OFF = {}    # Bluetooth controller MAC -> when Lantern turned it off for be
 def _on_pads(data):
     # USB controllers: plugging one in is deliberate. Bluetooth ones come
     # through _on_bt, which knows how long they were away.
-    now = {(p.get("name"), p.get("mac")) for p in data.get("pads", []) if not p.get("bluetooth")}
-    for name, _mac in now - _usb_pads["keys"]:
-        POWER.controller_connected(name or "", away_s=None)
-    _usb_pads["keys"] = now
+    POWER.usb_pads({(p.get("name"), p.get("mac")) for p in data.get("pads", []) if not p.get("bluetooth")})
 
 
 def _on_bt(data):
@@ -1753,11 +1749,11 @@ def _on_bt(data):
         return
     mac = data.get("mac", "")
     if data.get("event") == "disconnected":
-        CTRL_GONE[mac] = time.time()
+        CTRL_GONE[mac] = time.monotonic()
     elif data.get("event") == "connected":
         gone = CTRL_GONE.pop(mac, None)
         idle_off = IDLE_OFF.pop(mac, None) is not None
-        POWER.controller_connected(data.get("name", ""), away_s=None if gone is None else time.time() - gone,
+        POWER.controller_connected(data.get("name", ""), away_s=None if gone is None else time.monotonic() - gone,
                                    idle_off=idle_off)
 
 
@@ -1783,7 +1779,7 @@ def controller_idle_loop():
             for mac, name, idle in INPUT.idle_pads(int(v) * 60):
                 log(f"bluetooth: turning {name} off (untouched for {idle / 60:.0f} min"
                     f"{' during a game' if POWER.mode == 'stream' else ''})")
-                IDLE_OFF[mac] = time.time()
+                IDLE_OFF[mac] = time.monotonic()
                 ok, msg = BT.simple("disconnect", mac)
                 if not ok:
                     IDLE_OFF.pop(mac, None)
@@ -2021,6 +2017,7 @@ class Handler(BaseHTTPRequestHandler):
                 if current.get("cec") and not cec_before:
                     threading.Thread(target=CEC.register, kwargs={"reason": "HDMI-CEC turned on in Settings"},
                                      daemon=True).start()
+                    CEC.start_listener()  # not running if CEC was off when Lantern started
                 if current.get("cec") != cec_before:
                     VOLUME.refresh()  # CEC volume needs CEC
                 hub.publish("power", POWER.status())
@@ -2098,10 +2095,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": True})
             if path == "/api/cec":
                 action = b.get("action")
+                if action in ("on", "off") and not load_settings().get("cec", True):
+                    return self.send_json({"error": "HDMI-CEC control is off in Settings"}, 400)
                 if action == "on":
-                    ok = CEC.tv_on(reason="TV connection check in Settings", trigger="user")
+                    ok = CEC.tv_on(reason="TV connection check in Settings", trigger="user",
+                                   audio=bool(load_settings().get("standby_all", True)))
+                    if ok:
+                        POWER.tv_owned = POWER.claimed = True  # Lantern turned it on, so it may turn it off
                 elif action == "off":
-                    ok = CEC.tv_off(reason="TV connection check in Settings")
+                    ok = CEC.tv_off(everything=bool(load_settings().get("standby_all", True)),
+                                    reason="TV connection check in Settings")
                 else:
                     ok = CEC.register(reason="TV connection check in Settings")
                 return self.send_json({"ok": ok, **CEC.status()}, 200 if ok else 502)

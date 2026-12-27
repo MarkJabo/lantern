@@ -512,7 +512,7 @@ class InputBridge:
         key = self.vol_keys.get(code)
         if not key or value not in (1, 2) or (key == "mute" and value == 2):
             return
-        self._activity("keyboard")
+        self._activity("volume")  # not a wake: volume is for whatever is on screen
         if self.on_volume:
             try:
                 self.on_volume(key, value == 2)

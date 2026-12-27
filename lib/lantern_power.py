@@ -40,6 +40,10 @@ TV_ON_TRIGGERS = {"press", "home", "reconnect", "user"}
 SAFETY_S = 180          # awake this long with nobody confirming it: back to sleep
 RECONNECT_S = 30        # a controller away this long was off: its reconnect took a press
 STREAM_SWITCH_GAP = 5   # seconds between input-switch attempts during a game
+START_GRACE_S = 45      # a controller reporting in this soon after start was already connected (boot)
+IDLE_OFF_MIN_AWAY_S = 3  # back sooner after Lantern turned it off: it reconnected by itself
+BOOT_GRACE_S = 120      # a controller reconnecting this soon after the Pi boots was already on
+TV_POLL_S = 30          # ask the TV whether it's on this often, in every state (a query only)
 
 
 class Power:
@@ -48,7 +52,15 @@ class Power:
         self.cec = cec
         try:
             cec.on_tv_chose_us = self.tv_chose_lantern  # wakes the screen, sends nothing
-            cec.may_claim = lambda: self.state == "awake"  # idle or asleep: never the active source
+            # Answers for the TV (Active Source without a press) only while someone is
+            # using Lantern: awake, a person pressed something since it woke, CEC on,
+            # and Lantern on screen. Idle or asleep: never the active source.
+            cec.may_claim = lambda: (self.state == "awake" and self.confirmed and self._cec_on()
+                                     and self.mode in ("launcher", "stream"))
+            cec.power_state = lambda: "standby" if self.state == "asleep" else "on"
+            cec.enabled = self._cec_on
+            cec.on_other_claim = self._other_device_claimed
+            cec.on_tv_gone = self._tv_gone
         except AttributeError:
             pass
         self.settings = settings          # () -> dict of current settings
@@ -78,6 +90,9 @@ class Power:
         self.confirmed = False
         self.woke_from_sleep = False      # the unconfirmed wake came out of sleep (not a restart)
         self.ui_wake = True               # the UI's own input may wake Lantern (only without the bridge)
+        self.started = time.monotonic()   # monotonic: the Pi's clock jumps when it syncs at boot
+        self._usb_keys = None             # USB controllers seen; None until the first scan
+        self._usb_gone = {}               # USB controller -> when it disappeared (monotonic)
         self.lock = threading.RLock()
         # Hooks set by the API
         self.end_stream = None            # () -> None: stop Moonlight
@@ -177,11 +192,13 @@ class Power:
                 switch_input = was == "asleep"
             if switch_input:
                 self.tv_on(reason, trigger)
-            if was == "asleep" and self.wake_host:
+            if was == "asleep" and self.wake_host and trigger != "tv":
                 threading.Thread(target=self.wake_host, daemon=True).start()
-            if was == "asleep":
+            if was != "awake":
                 self.confirmed = confirmed
-                self.woke_from_sleep = not confirmed
+                # Woken by something Lantern didn't ask for (not the TV choosing its
+                # input: then nobody asked Lantern to turn anything off either).
+                self.woke_from_sleep = was == "asleep" and not confirmed and trigger != "tv"
             elif confirmed:
                 self.confirmed = True
             self._set_state("awake", reason)
@@ -194,7 +211,22 @@ class Power:
         with self.lock:
             if self.state == "awake":
                 return
-            self.wake("the TV switched to Lantern's input", switch_input=False, trigger="tv")
+            # Not a person using Lantern (the TV may just be waking up on its last
+            # input): Lantern shows its screen but doesn't answer for the TV until
+            # someone presses something, and wakes no PC.
+            self.wake("the TV switched to Lantern's input", switch_input=False, trigger="tv", confirmed=False)
+
+    def _other_device_claimed(self):
+        """Another device (or the TV's own apps) took the screen: it isn't Lantern's
+        to turn off any more."""
+        if self.tv_owned:
+            self.log("power: another device took the screen; Lantern won't turn the TV off for idling")
+        self.tv_owned = False
+
+    def _tv_gone(self):
+        """The TV went to standby, or Lantern lost track of it: whatever Lantern
+        turned on earlier isn't its to turn off later."""
+        self.tv_owned = False
 
     def sleep(self, reason="", tv=True):
         with self.lock:
@@ -202,6 +234,7 @@ class Power:
                 return False
             if tv and self._cec_on():
                 threading.Thread(target=self._tv_off_if_ours, args=(reason,), daemon=True).start()
+            self.tv_owned = False  # asleep: next time the TV is on, it's someone else's doing until a press
             self._set_state("asleep", reason)
             return True
 
@@ -209,6 +242,10 @@ class Power:
         """Standby the TV, unless someone may be watching something else:
         Lantern dozing off mustn't turn off another device's show.
         Choosing Sleep in the menu always turns the TV off."""
+        elsewhere = getattr(self.cec, "maybe_elsewhere", lambda: False)()
+        if reason != "menu" and (self._input_known() is False or elsewhere):
+            self.log(f"power: not turning the TV off ({reason}): it shows another input or is off")
+            return
         if reason not in ("menu", "timer"):
             # A playback device (another streaming box) saying it's on screen.
             # Soundbars (logical address 5) answer for themselves regardless,
@@ -263,8 +300,10 @@ class Power:
                 self.last_input = time.time()
                 self.confirmed = True
                 if self.state != "awake":
-                    self.wake(f"controller: {button}", switch_input=self.state == "asleep" or button == "home",
-                              trigger="press")
+                    # Asleep: any button brings Lantern to the TV. Screensaver: Home
+                    # does, unless the TV is known to show Lantern already.
+                    switch = self.state == "asleep" or (button == "home" and self._input_known() is not True)
+                    self.wake(f"controller: {button}", switch_input=switch, trigger="press")
                     self.swallowed.add(button)
                     return False
                 if button == "home" and self.mode == "launcher":
@@ -301,6 +340,13 @@ class Power:
 
     def on_activity(self, kind, button=None):
         with self.lock:
+            if kind == "volume":
+                # Volume keys are for whatever is on screen: they keep the screensaver
+                # away while Lantern is on, but never wake it, take the TV or count
+                # as someone using Lantern.
+                if self.state == "awake":
+                    self.last_input = time.time()
+                return
             self.last_input = time.time()
             if kind == "remote":
                 self.tv_owned = False  # someone is using the TV's own remote
@@ -326,13 +372,42 @@ class Power:
             else:
                 self.confirmed = True
 
+    def usb_pads(self, keys, now=None):
+        """The USB controllers plugged in now (a set of (name, id)). Plugging one in
+        is deliberate; the ones already there at the first scan aren't."""
+        with self.lock:
+            if self._usb_keys is None:
+                if keys:
+                    self.log(f"power: USB controller(s) already connected at start "
+                             f"({', '.join(sorted(str(n or '?') for n, _ in keys))}); not a press")
+                self._usb_keys = set(keys)
+                return
+            now = time.monotonic() if now is None else now
+            for k in self._usb_keys - set(keys):
+                self._usb_gone[k] = now
+            new = set(keys) - self._usb_keys
+            self._usb_keys = set(keys)
+        for key in sorted(new, key=str):
+            gone = self._usb_gone.pop(key, None)
+            # Back within RECONNECT_S: a USB hiccup or a wireless dongle's pad
+            # dropping out, not someone plugging it in.
+            self.controller_connected(key[0] or "", away_s=None if gone is None else now - gone)
+
     def controller_connected(self, name="", away_s=None, idle_off=False):
         """A controller connected. While asleep it only wakes Lantern (and the
         TV) if turning it on took a press: it was away RECONNECT_S or more, or
         Lantern itself turned it off for being idle. A link that drops and
         comes straight back is not a press."""
         with self.lock:
-            deliberate = idle_off or away_s is None or away_s >= RECONNECT_S
+            # time.monotonic() counts from boot on Linux: a controller that was on through a
+            # reboot reconnects by itself, with no disconnect on record.
+            if away_s is None and not idle_off and (time.monotonic() - self.started < START_GRACE_S
+                                                    or time.monotonic() < BOOT_GRACE_S):
+                # Reported as Lantern starts (a restart, an update): it was already on.
+                self.log(f"power: {name or 'a controller'} was already connected when Lantern started; not a press")
+                return
+            deliberate = (idle_off and (away_s is None or away_s >= IDLE_OFF_MIN_AWAY_S)) \
+                or (not idle_off and (away_s is None or away_s >= RECONNECT_S))
             if self.state == "asleep":
                 if deliberate:
                     why = f"{name or 'controller'} turned on" + (" after its idle turn-off" if idle_off else "")
@@ -388,6 +463,8 @@ class Power:
             self.hdmi_blip = now
             self.tv_owned = False  # input switched or TV turned off: not ours to turn off any more
             self.log(f"power: HDMI connection dropped ({self.state}, {mode}); no CEC sent")
+            if hasattr(self.cec, "forget"):
+                self.cec.forget("HDMI disconnected")
         elif hdmi and not self._hdmi_was:
             self.log(f"power: HDMI connection back ({self.state}, {mode}); no CEC sent")
         self._hdmi_was = hdmi
@@ -414,6 +491,10 @@ class Power:
                 return
 
             if self.mode != "launcher":
+                # Keep knowing whether the TV is on during games too (see CEC.tv_power).
+                if self._cec_on() and now - self.last_tv_poll > TV_POLL_S:
+                    self.last_tv_poll = now
+                    threading.Thread(target=self._poll_tv, daemon=True).start()
                 return
 
             # Safety net: awake, but nobody has confirmed it.
@@ -445,7 +526,9 @@ class Power:
                         self._set_state("screensaver", "idle")
 
             # The TV was switched off with its own remote: go to sleep too.
-            if self.state != "asleep" and self._cec_on() and now - self.last_tv_poll > 15 \
+            # Asleep: still ask now and then, so Lantern knows when the TV went off silently.
+            gap = 15 if self.state != "asleep" else TV_POLL_S
+            if self._cec_on() and now - self.last_tv_poll > gap \
                     and now - self.last_tv_on > 30 and now - self.last_input > 30:
                 self.last_tv_poll = now
                 threading.Thread(target=self._poll_tv, daemon=True).start()
@@ -457,6 +540,8 @@ class Power:
         """The TV itself (not a soundbar) reports Lantern as the active input."""
         if not self._cec_on():
             return False
+        if getattr(self.cec, "confirmed_us", False) and not getattr(self.cec, "maybe_elsewhere", lambda: False)():
+            return True  # the TV itself chose Lantern, and nobody has claimed the screen since
         src, la = self.cec.active_source()
         return la == 0 and src == self.cec.phys
 

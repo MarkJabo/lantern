@@ -137,8 +137,10 @@ class InputTracking(unittest.TestCase):
         self.assertEqual(sent, [])
         self.assertEqual(c.active_phys, "3.0.0.0")
 
-    def test_an_echo_on_a_tv_that_was_on_doesnt_cancel_the_answer(self):
+    def test_an_echo_keeps_the_tvs_choice_but_cancels_the_answer(self):
         # Switching to the Pi with the TV remote; the box repeats its old claim.
+        # Input tracking keeps the TV's choice, but any claim by another device
+        # cancels Lantern's answer (another device always wins).
         import threading
         c = cec()
         sent = []
@@ -149,7 +151,7 @@ class InputTracking(unittest.TestCase):
             c.heard(TV_PICKS_PI, now=200)
             c.heard(BOX3_CLAIMS, now=200.5)
         timers[0]()
-        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent, [])
         self.assertTrue(c.input_is_us())
 
     def test_answer_goes_out_when_nobody_else_claims(self):
