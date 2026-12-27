@@ -155,6 +155,7 @@ Everything personal stays on the Pi: PCs, settings and per-game settings in `~/.
 - `lantern restart` restarts the launcher
 - Memory: Lantern's service normally uses 25–60 MB. It restarts itself above 200 MB on the home screen, or above 400 MB at any time; a running game isn't affected (Moonlight is a separate service). `lantern logs` says when that happens.
 - Sound dropped out in a game with **Dolby Digital 5.1**: each dropout is logged with its time in `~/.local/state/lantern/moonlight.log` (`lantern-surround` lines). If sound doesn't come back, leave the game and resume it.
+- The TV switches inputs on its own, or another device's remote can't switch it: `~/.local/state/lantern/cec.log` has every HDMI-CEC message Lantern heard or sent, with times to the millisecond (`HEARD`, `SENT`, `EVENT`). The Pi hears broadcasts (a device claiming the screen, the TV changing inputs, standby) and messages to Lantern, but not messages between two other devices.
 - Install problems: `/var/log/lantern-install.log`. Update problems: `/var/log/lantern-update.log`
 - Black screen or no HEVC: set Video codec to H.264 in Settings, then check `~/.local/state/lantern/moonlight.log`
 - No sound: check that the TV is the audio output in classic Moonlight's settings (Settings → More)

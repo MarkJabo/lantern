@@ -245,5 +245,50 @@ class PowerUsesTracking(unittest.TestCase):
         self.assertEqual(self.ons, ["home"])
 
 
+class BusLog(unittest.TestCase):
+    def test_messages_in_words(self):
+        d = lantern_cec.describe
+        self.assertEqual(d(BOX3_CLAIMS), "4 (playback device 1) -> 15 (everyone): ACTIVE_SOURCE 3.0.0.0  [4f 82 30 00]")
+        self.assertIn("ROUTING_CHANGE 3.0.0.0 to 2.0.0.0", d(ROUTING_TO_PI))
+        self.assertIn("-> 0 (the TV): IMAGE_VIEW_ON", d(bytes([0x40, 0x04])))
+        self.assertIn("REPORT_POWER_STATUS standby", d(bytes([0x08, 0x90, 0x01])))
+        self.assertIn("FEATURE_ABORT GIVE_DEVICE_POWER_STATUS, reason 0", d(bytes([0x08, 0x00, 0x8F, 0x00])))
+        self.assertIn("SET_OSD_NAME 'Apple TV'", d(bytes([0x48, 0x47]) + b"Apple TV"))
+        self.assertIn(": poll", d(bytes([0x88])))
+        self.assertIn("opcode 0x99 01", d(bytes([0x0F, 0x99, 0x01])))
+
+    def test_sent_messages_and_their_answers(self):
+        r = lantern_cec.CEC._tx_result
+        self.assertEqual(r(0, "Transmit from Playback Device 2 to TV (8 to 0):\nIMAGE_VIEW_ON (0x04)\n"), "acknowledged")
+        self.assertIn("NACK", r(0, "Transmit ...\n\tTx, Not Acknowledged (4)\n"))
+        reply = ("Transmit from Playback Device 2 to TV (8 to 0):\nGIVE_DEVICE_POWER_STATUS (0x8f)\n"
+                 "    Received from TV (0):\n    REPORT_POWER_STATUS (0x90):\n\tpwr-state: on (0x00)\n"
+                 "\tSequence: 12843 Tx Timestamp: 1.0s\n")
+        self.assertEqual(r(0, reply), "reply from TV (0): REPORT_POWER_STATUS (0x90): pwr-state: on (0x00)")
+        self.assertTrue(r(124, "timed out").startswith("failed (124)"))
+
+    def test_log_file_gets_every_send_with_a_timestamp_and_rotates(self):
+        import os
+        import re
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            c = cec()
+            c.bus_log = os.path.join(d, "cec.log")
+            c.dev = 1
+            ok = unittest.mock.Mock(returncode=0, stdout="Transmit from Playback Device 2 to all (8 to 15):\n", stderr="")
+            with unittest.mock.patch("subprocess.run", return_value=ok):
+                c._run("-d", "1", "--to", "15", "--request-active-source")
+                c._run("-d", "1")  # a status read: not a transmission, not logged
+            line = open(c.bus_log).read()
+            self.assertRegex(line, r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3} SENT --to 15 --request-active-source: acknowledged\n$")
+            with unittest.mock.patch.object(lantern_cec, "BUS_LOG_MAX", 10):
+                c.bus("HEARD something")
+            self.assertTrue(os.path.exists(c.bus_log + ".old"))
+            self.assertTrue(re.search("HEARD something", open(c.bus_log).read()))
+
+    def test_no_log_file_no_writes(self):
+        cec().bus("HEARD nothing")  # bus_log is None: quietly nothing
+
+
 if __name__ == "__main__":
     unittest.main()

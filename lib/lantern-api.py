@@ -1648,6 +1648,7 @@ def host_key(address):
 
 
 CEC = lantern_cec.CEC(log=log, mock=MOCK)
+CEC.bus_log = None if MOCK else str(STATE_DIR / "cec.log")  # every message heard and sent, timestamped
 DISPLAY = lantern_display.Display(mock=MOCK)
 VOLUME = lantern_volume.Volume(CEC, hub, load_settings, log=log, mock=MOCK,
                                memory=str(STATE_DIR / "audio-system.json"))

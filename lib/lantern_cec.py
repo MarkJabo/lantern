@@ -39,6 +39,56 @@ CEC_ROLES = {0: "the TV", 1: "recorder 1", 2: "recorder 2", 3: "tuner 1", 4: "pl
              5: "the audio system", 6: "tuner 2", 7: "tuner 3", 8: "playback device 2", 9: "recorder 3",
              10: "tuner 4", 11: "playback device 3", 14: "a specific-use device", 15: "unregistered"}
 
+# For the bus log (cec.log): message names as in the HDMI-CEC standard.
+OPCODES = {
+    0x00: "FEATURE_ABORT", 0x04: "IMAGE_VIEW_ON", 0x0D: "TEXT_VIEW_ON", 0x1A: "GIVE_DECK_STATUS",
+    0x1B: "DECK_STATUS", 0x32: "SET_MENU_LANGUAGE", 0x36: "STANDBY", 0x41: "PLAY", 0x42: "DECK_CONTROL",
+    0x44: "USER_CONTROL_PRESSED", 0x45: "USER_CONTROL_RELEASED", 0x46: "GIVE_OSD_NAME", 0x47: "SET_OSD_NAME",
+    0x70: "SYSTEM_AUDIO_MODE_REQUEST", 0x71: "GIVE_AUDIO_STATUS", 0x72: "SET_SYSTEM_AUDIO_MODE",
+    0x7A: "REPORT_AUDIO_STATUS", 0x7D: "GIVE_SYSTEM_AUDIO_MODE_STATUS", 0x7E: "SYSTEM_AUDIO_MODE_STATUS",
+    0x80: "ROUTING_CHANGE", 0x81: "ROUTING_INFORMATION", 0x82: "ACTIVE_SOURCE", 0x83: "GIVE_PHYSICAL_ADDR",
+    0x84: "REPORT_PHYSICAL_ADDR", 0x85: "REQUEST_ACTIVE_SOURCE", 0x86: "SET_STREAM_PATH",
+    0x87: "DEVICE_VENDOR_ID", 0x89: "VENDOR_COMMAND", 0x8A: "VENDOR_REMOTE_BUTTON_DOWN",
+    0x8B: "VENDOR_REMOTE_BUTTON_UP", 0x8C: "GIVE_DEVICE_VENDOR_ID", 0x8D: "MENU_REQUEST", 0x8E: "MENU_STATUS",
+    0x8F: "GIVE_DEVICE_POWER_STATUS", 0x90: "REPORT_POWER_STATUS", 0x91: "GET_MENU_LANGUAGE",
+    0x9D: "INACTIVE_SOURCE", 0x9E: "CEC_VERSION", 0x9F: "GET_CEC_VERSION", 0xA0: "VENDOR_COMMAND_WITH_ID",
+    0xA5: "GIVE_FEATURES", 0xA6: "REPORT_FEATURES", 0xC0: "INITIATE_ARC", 0xC1: "REPORT_ARC_INITIATED",
+    0xC2: "REPORT_ARC_TERMINATED", 0xC3: "REQUEST_ARC_INITIATION", 0xC4: "REQUEST_ARC_TERMINATION",
+    0xC5: "TERMINATE_ARC", 0xFF: "ABORT",
+}
+POWER_STATES = {0: "on", 1: "standby", 2: "turning on", 3: "turning off"}
+BUS_LOG_MAX = 2_000_000  # bytes; then it moves to cec.log.old
+
+
+def describe(raw):
+    """One CEC message (header, opcode, operands) in words, e.g.
+    '4 (playback device 1) -> 15 (everyone): ACTIVE_SOURCE 3.0.0.0  [4f 82 30 00]'."""
+    hexs = " ".join(f"{b:02x}" for b in raw)
+    if not raw:
+        return "(empty)"
+    init, dest = raw[0] >> 4, raw[0] & 15
+    head = f"{init} ({CEC_ROLES.get(init, '?')}) -> {dest} ({'everyone' if dest == 15 else CEC_ROLES.get(dest, '?')})"
+    if len(raw) == 1:
+        return f"{head}: poll  [{hexs}]"
+    op, pl = raw[1], raw[2:]
+    name, args = OPCODES.get(op, f"opcode 0x{op:02x}"), ""
+    phys = [f"{pl[i] >> 4}.{pl[i] & 15}.{pl[i + 1] >> 4}.{pl[i + 1] & 15}" for i in range(0, len(pl) - 1, 2)]
+    if op in (0x82, 0x86, 0x9D, 0x81, 0x84, 0x70) and phys:
+        args = phys[0]
+    elif op == 0x80 and len(phys) >= 2:
+        args = f"{phys[0]} to {phys[1]}"
+    elif op == 0x90 and pl:
+        args = POWER_STATES.get(pl[0], f"0x{pl[0]:02x}")
+    elif op in (0x72, 0x7E) and pl:
+        args = "on" if pl[0] else "off"
+    elif op == 0x47:
+        args = repr(bytes(pl).decode("ascii", "replace"))
+    elif op == 0x00 and len(pl) >= 2:
+        args = f"{OPCODES.get(pl[0], f'0x{pl[0]:02x}')}, reason {pl[1]}"
+    elif pl:
+        args = " ".join(f"{b:02x}" for b in pl)
+    return f"{head}: {name}{' ' + args if args else ''}  [{hexs}]"
+
 
 class CEC:
     def __init__(self, log=print, mock=False):
@@ -66,16 +116,56 @@ class CEC:
         self.may_claim = lambda: True
         self._claim_gen = 0         # bumped by every other device's claim: cancels a pending one
         self.tv_woke_at = -1e9      # when the TV last came out of standby (heard on the bus)
+        # Timestamped log of every message heard and sent, and adapter events, for
+        # diagnosing what the TV and other devices do (set by the API: cec.log).
+        self.bus_log = None
+        self._bus_lock = threading.Lock()
 
     # ------------------------------------------------------------ helpers
     def _run(self, *args, timeout=6):
         try:
             p = subprocess.run(["cec-ctl", *args], capture_output=True, text=True, timeout=timeout)
-            return p.returncode, (p.stdout or "") + (p.stderr or "")
+            code, out = p.returncode, (p.stdout or "") + (p.stderr or "")
         except subprocess.TimeoutExpired:
-            return 124, "timed out"
+            code, out = 124, "timed out"
         except FileNotFoundError:
-            return 127, "cec-ctl not installed"
+            code, out = 127, "cec-ctl not installed"
+        if "--to" in args or "--playback" in args:
+            what = " ".join(args[2:] if args[:1] == ("-d",) else args)
+            self.bus(f"SENT {what}: {self._tx_result(code, out)}")
+        return code, out
+
+    @staticmethod
+    def _tx_result(code, out):
+        """What came of one cec-ctl transmission, for the bus log."""
+        if code:
+            return f"failed ({code}): {out.strip().splitlines()[-1][:160] if out.strip() else '?'}"
+        if "NACK" in out or "Not Acknowledged" in out:
+            return "nobody acknowledged it (NACK)"
+        if "Timed out" in out or "Time Out" in out:
+            return "no reply (timed out)"
+        if "Received from" in out:
+            reply = out.split("Received from", 1)[1].split("Sequence:", 1)[0]
+            return "reply from " + " ".join(reply.split())[:200]
+        if "Logical Address" in out and "Transmit from" not in out:
+            m = re.search(r"Logical Address\s*:\s*(\d+)", out.split("Logical Addresses", 1)[-1])
+            return f"registered at logical address {m.group(1) if m else '?'}"
+        return "acknowledged"
+
+    def bus(self, line):
+        """One timestamped line in the CEC bus log (cec.log), if there is one."""
+        if not self.bus_log:
+            return
+        t = time.time()
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(t)) + f".{int(t * 1000) % 1000:03d}"
+        try:
+            with self._bus_lock:
+                if os.path.exists(self.bus_log) and os.path.getsize(self.bus_log) > BUS_LOG_MAX:
+                    os.replace(self.bus_log, str(self.bus_log) + ".old")
+                with open(self.bus_log, "a") as f:
+                    f.write(f"{stamp} {line}\n")
+        except OSError:
+            pass
 
     def available(self):
         return self.mock or (bool(shutil.which("cec-ctl")) and bool(glob.glob("/dev/cec*")))
@@ -141,6 +231,7 @@ class CEC:
                 try:
                     self.log_addr = self._prefer_address(PREFERRED_LA)
                     self.log(f"cec: Lantern is playback device at logical address {self.log_addr}")
+                    self.bus(f"EVENT Lantern holds logical address {self.log_addr} (reason: {reason})")
                 except OSError as e:
                     self.log(f"cec: couldn't ask for logical address {PREFERRED_LA}: {e}")
             if not self.registered:
@@ -358,15 +449,22 @@ class CEC:
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
                 # Ask once who's on screen; the answers are broadcasts heard above.
                 # A query only: it turns nothing on and switches nothing.
+                self.bus(f"EVENT listening on /dev/cec{self.dev} (hears broadcasts and messages to Lantern; "
+                         "not messages between other devices)")
                 threading.Timer(1.5, self._ask_who_is_on_screen).start()
                 for line in proc.stdout:
+                    if "Event:" in line:  # e.g. the physical address changing as the TV's HDMI comes and goes
+                        self.bus("EVENT " + line.strip())
                     m = raw_re.search(line)
                     if m:
                         try:
-                            self.heard(bytes(int(x, 16) for x in m.group(1).split()))
+                            raw = bytes(int(x, 16) for x in m.group(1).split())
+                            self.bus("HEARD " + describe(raw))
+                            self.heard(raw)
                         except Exception as e:
                             self.log(f"cec: couldn't read a message: {e!r}")
                 proc.wait()
+                self.bus(f"EVENT listener stopped (cec-ctl exited {proc.returncode})")
             except Exception as e:
                 self.log(f"cec: listener: {e!r}")
             self.active_phys = None  # missed messages while it was down
