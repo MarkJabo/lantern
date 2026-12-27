@@ -10,7 +10,7 @@ On a freshly flashed **Raspberry Pi OS (64-bit)**, Lite or Desktop, with a netwo
 curl -fsSL https://raw.githubusercontent.com/MarkJabo/lantern/main/get.sh | bash
 ```
 
-Or clone it and run `./install.sh` yourself.
+It installs the newest [release](https://github.com/MarkJabo/lantern/releases). Or clone it and run `./install.sh` yourself.
 
 Run it as your normal user, not with sudo. The only thing it asks for is your password. It checks the Pi first (64-bit OS, Pi model, internet, 2 GB free space) and waits if the Pi is still installing its own first-boot updates. Then it shows numbered steps, takes about 5–10 minutes, prints a summary of what it installed and anything it skipped, and restarts into Lantern after a 10-second countdown (press any key to cancel).
 
@@ -112,9 +112,11 @@ When you come back from a game, focus lands on the game you just left.
 - On the TV: **Power menu → Update Lantern**. It shows the installed and latest version, then downloads and installs the update and restarts the launcher.
 - From a terminal: `lantern update` (it waits for you to leave a game; `--force` skips that).
 - Running the install one-liner again on a Pi that already has Lantern does the same quick update. To force a full reinstall, pass an option: `... | bash -s -- --full`.
-- **Automatic updates** (Settings, on by default): Lantern checks at startup and every 6 hours, shows *Update available* in the top bar, and installs updates only while it's asleep.
+- **Automatic updates** (Settings, on by default): Lantern checks at startup and every 6 hours, and shows *Update available* in the top bar. It installs an update only while nobody is using it: while it's asleep, or, with sleep set to Off, after 2 hours with nobody touching it (on the home screen or the screensaver, never during a game; it comes back to the screensaver afterwards and sends nothing to the TV). It tries each version once a day at most.
+- **Releases only.** Installs and updates follow the newest [release](https://github.com/MarkJabo/lantern/releases), never unfinished work, and only ever move forward to a newer release. To try unreleased changes on one Pi: `lantern channel main` (or another branch name), then `lantern update`. `lantern channel stable` goes back to releases from the next one on. `lantern channel` shows the current choice.
+- **Moonlight updates** (Settings → Updates → *Update Moonlight automatically*, on by default). Lantern checks Moonlight's own package source once a week and installs a new version a week after it first sees it, under the same quiet-time rules, while the PC answers. Right after installing, it checks the new version: it starts, still accepts every option Lantern passes, and lists the PC's games. If a check fails, the version you had goes straight back. During your next games, two real failures in a row (an error exit, or no picture at all) also put the previous version back. Quitting a game yourself never counts, however soon you quit, and neither does a game started while the PC wasn't answering. A version that was put back is held (`apt-mark hold`) and never tried again; **Power menu → Moonlight** shows the versions and lets Moonlight update again.
 
-Updates replace Lantern's own files and services, and only run apt when a new version needs a package that isn't installed yet. The previous version is kept in `/opt/lantern.prev`. If the new version doesn't come up healthy within 60 seconds (the API answers and the launcher screen loads), Lantern rolls back to it on its own. Every update is logged to `/var/log/lantern-update.log`. Your PCs, settings and pairings stay. `lantern version` prints the installed version and commit.
+Updates replace Lantern's own files and services, and only run apt when a new version needs a package that isn't installed yet. The previous version is kept in `/opt/lantern.prev`. If the new version doesn't come up healthy within 60 seconds (the API answers and the launcher screen loads), Lantern rolls back to it on its own. Every update is logged to `/var/log/lantern-update.log`. Your PCs, settings and pairings stay. `lantern version` prints the installed version, commit and channel. Moonlight's update notes are in `lantern logs` (`moonlight update:` lines), and how each game ended is in `~/.local/state/lantern/streams.jsonl`.
 
 ## Getting out
 
