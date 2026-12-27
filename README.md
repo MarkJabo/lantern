@@ -161,6 +161,18 @@ Everything personal stays on the Pi: PCs, settings and per-game settings in `~/.
 - No sound: check that the TV is the audio output in classic Moonlight's settings (Settings → More)
 - No sound in games with **Dolby Digital 5.1**: set Sound to Stereo, and look for `lantern-surround` lines in `~/.local/state/lantern/moonlight.log`. The TV needs to list Dolby Digital 5.1 (the Speaker test shows what it lists).
 - Controller works on the home screen but not in games, on a Vibepollo PC (Steam may show a USB DualSense for a moment): if the host has its optional *DualSense USB audio and haptics* component installed, Vibepollo's DualSense emulation (automatic `vhf` and also `vhf_ds5`) goes through that component's USB device. When that device's audio endpoint doesn't appear in time, Vibepollo removes it and creates no controller at all (its log says *Composite DualSense did not enumerate both HID and a four-channel audio endpoint*). Its waveform haptics need a Moonlight client with waveform support, which stock Moonlight isn't, so Lantern gains nothing from it. Disable *USBip 3.X Emulated Host Controller* in the PC's Device Manager and set the gamepad type to *Vibepollo Virtual Gamepad (automatic)* (`gamepad = vhf`: a DualSense with adaptive triggers for PlayStation controllers, an Xbox Series pad for the rest). Check it's still disabled after updating Vibepollo.
+- DualSense adaptive triggers in games, on a Vibepollo PC. A setup known to work with stock Moonlight on the Pi:
+  - Vibepollo 2.23.6.
+  - Emulated gamepad type *Vibepollo Virtual Gamepad (automatic)*, which is `gamepad = vhf` in `sunshine.conf`. The two *Emulate a DS4* options don't matter in this mode.
+  - The optional *DualSense USB audio and haptics* component not installed. Its log says *DualSense USB/audio transport is not installed*.
+  - In Steam: Settings → Controller → *PlayStation controller support* set to *Enabled in games w/o support*. With *Always enabled*, Steam Input takes over the controller and games see an Xbox pad without adaptive triggers; a game's own Steam Input setting (its Properties → Controller) overrides this.
+  - Plain *Automatic* gives a DualShock 4, which has no adaptive triggers.
+
+  After updating Vibepollo, check two things:
+  - The gamepad type still says Vibepollo Virtual Gamepad (automatic).
+  - The newest `config/logs/sunshine-*.log` contains *VHF gamepad 0 created as a DualSense controller* once a game starts.
+
+  For a game that only accepts Xbox controllers, set that application's own Gamepad option in Vibepollo to an Xbox Series pad instead of changing the global type.
 - Volume keys change the PC's volume during a game: the input bridge needs `/dev/uinput` (the installer adds `/etc/udev/rules.d/60-lantern-uinput.rules`); `lantern logs` says when it can't hold the keys back.
 - Controllers drop out: with a network cable plugged in, turn Wi-Fi off. The Pi's Wi-Fi and Bluetooth share one radio. Watch the signal bars on the Controllers page while you move the Pi, or use a USB Bluetooth adapter.
 - Half the frames "dropped due to network jitter" at 120 fps: the TV was at 60 Hz. Check **Settings → Your TV during games**, and turn on the TV's game mode or enhanced HDMI signal setting for the Pi's input.
