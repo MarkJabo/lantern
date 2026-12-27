@@ -23,7 +23,7 @@ for cfg in /boot/firmware/config.txt /boot/config.txt; do
 done
 rm -rf /usr/local/lib/lantern /opt/lantern /opt/lantern.prev /run/lantern /etc/lantern /var/lib/lantern
 # Lantern holds Moonlight at a version after undoing a bad update; let apt update it again.
-if [ -f /etc/apt/sources.list.d/moonlight-game-streaming-moonlight-qt.list ] && apt-mark showhold 2>/dev/null | grep -qx moonlight-qt; then
+if apt-mark showhold 2>/dev/null | grep -qx moonlight-qt; then
   apt-mark unhold moonlight-qt >/dev/null || true
 fi
 

@@ -11,8 +11,10 @@ update Moonlight. This does, under the same rules as Lantern's own updates:
           below can run. One attempt per version per day.
   Keep    the version it replaces (lantern-priv keeps its package).
   Check   right after installing: --version, `stream --help` still lists every
-          option Lantern passes, and `list <PC>` works. Any failure: put the
-          previous version back at once.
+          option Lantern passes, and `list <PC>` works. A failed --version or a
+          missing option puts the previous version back at once; a failed
+          `list` only counts if the PC answered (else it's inconclusive and
+          the games below decide).
   Watch   the next games on the new version. Two real failures in a row, an
           error exit or no picture at all, put the previous version back and
           hold Moonlight there (apt-mark hold). Quitting a game yourself never
@@ -22,6 +24,7 @@ update Moonlight. This does, under the same rules as Lantern's own updates:
 Settings → Updates → "Update Moonlight automatically" turns it off.
 """
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -49,9 +52,12 @@ def classify(rec):
 
 
 class MoonlightUpdater:
-    def __init__(self, state_dir, priv, verify, settings, log=print, now=time.time):
+    def __init__(self, state_dir, priv, verify, settings, log=print, now=time.time,
+                 prepare=lambda: None, changed=lambda: None):
         """priv(args) -> dict of KEY=value lines from lantern-priv moonlight ...
-        verify(version) -> (ok, why): the checks after installing.
+        prepare() -> what verify needs from the version being replaced (taken before installing).
+        verify(version, prepared) -> (ok, why); ok None = inconclusive (not Moonlight's fault).
+        changed() -> called whenever the installed Moonlight changed.
         settings() -> dict (moonlight_auto_update)."""
         self.file = Path(state_dir) / "moonlight-update.json"
         self.streams = Path(state_dir) / "streams.jsonl"
@@ -60,8 +66,10 @@ class MoonlightUpdater:
         self.settings = settings
         self.log = log
         self.now = now
+        self.prepare = prepare
+        self.changed = changed
         self.launches = []      # (time, PC answered) for games started since Lantern started
-        self.busy = False
+        self._lock = threading.Lock()   # one apt job at a time; held = busy
         self.s = self._load()
 
     # ------------------------------------------------------------ state
@@ -93,6 +101,18 @@ class MoonlightUpdater:
         if "HELD" in r:
             self.s["held"] = r["HELD"] == "1"
 
+    @property
+    def busy(self):
+        return self._lock.locked()
+
+    def try_begin(self):
+        """Claim the apt work (before starting a thread for it). False if already running."""
+        return self._lock.acquire(blocking=False)
+
+    def end(self):
+        if self._lock.locked():
+            self._lock.release()
+
     def auto(self):
         return bool(self.settings().get("moonlight_auto_update", True))
 
@@ -121,10 +141,10 @@ class MoonlightUpdater:
         first = self.s.get("seen", {}).get(cand)
         return first + HOLD_DAYS * 86400 if first else None
 
-    def due(self):
+    def due(self, ignore_busy=False):
         """A new version is ready to go in by itself (the idle rules are the caller's)."""
         cand, inst = self.s.get("candidate"), self.s.get("installed")
-        if not self.auto() or self.busy or self.s.get("held") or self.s.get("probation"):
+        if not self.auto() or (self.busy and not ignore_busy) or self.s.get("held") or self.s.get("probation"):
             return False
         if not cand or cand == inst or cand in self.s.get("bad", []):
             return False
@@ -134,38 +154,45 @@ class MoonlightUpdater:
         return self.now() - self.s.get("tried", {}).get(cand, 0) >= RETRY_S
 
     # ------------------------------------------------------------ installing
-    def maybe_install(self, pc_answers):
-        """Called under the idle rules. pc_answers() -> True when the PC is online."""
-        if not self.due() or not pc_answers():
+    def maybe_install(self, pc_answers, claimed=False):
+        """Called under the idle rules. pc_answers() -> True when the PC is online.
+        claimed: the caller already did try_begin() (before starting this thread)."""
+        if not claimed and not self.try_begin():
             return False
-        cand, prev = self.s["candidate"], self.s.get("installed")
-        self.busy = True
         try:
+            if not self.due(ignore_busy=True) or not pc_answers():
+                return False
+            cand, prev = self.s["candidate"], self.s.get("installed")
             self.s.setdefault("tried", {})[cand] = self.now()
-            self._save()
-            self.log(f"moonlight update: installing {cand} (was {prev})")
-            r = self.priv(["install", cand])
-            if r.get("ERROR"):
-                self._note(f"couldn't install {cand}: {r['ERROR']}")
-                self._apply(r)
-                self._save()
-                return False
-            self._apply(r)
-            ok, why = self.verify(cand)
-            if not ok:
-                self._rollback(f"Moonlight {cand} failed its checks ({why})", cand)
-                return False
+            # Watching starts before apt does, so a restart halfway still watches the games.
             self.s["probation"] = {"version": cand, "from": prev, "since": self.now(),
                                    "good": 0, "bad": 0, "upto": self.now()}
-            self._note(f"installed {cand} (was {prev}); watching the next games")
+            self._save()
+            before = self.prepare()
+            self.log(f"moonlight update: installing {cand} (was {prev})")
+            r = self.priv(["install", cand])
+            self._apply(r)
+            self.changed()
+            if self.s.get("installed") != cand:
+                self.s.pop("probation", None)
+                self._note(f"couldn't install {cand}: {r.get('ERROR') or 'apt left ' + str(self.s.get('installed'))}")
+                self._save()
+                return False
+            ok, why = self.verify(cand, before)
+            if ok is False:
+                self._rollback(f"Moonlight {cand} failed its checks ({why})", cand)
+                return False
+            self._note(f"installed {cand} (was {prev}); watching the next games"
+                       + (f" (a check was inconclusive: {why})" if ok is None else ""))
             self._save()
             return True
         finally:
-            self.busy = False
+            self.end()
 
     def _rollback(self, why, version):
         r = self.priv(["rollback"])
         self._apply(r)
+        self.changed()
         self.s.setdefault("bad", [])
         if version and version not in self.s["bad"]:
             self.s["bad"].append(version)
@@ -206,6 +233,18 @@ class MoonlightUpdater:
 
     def stream_ended(self):
         """Look at games that ended since the last look. Returns "rollback" when it went back."""
+        if not self.s.get("probation") or not self.try_begin():
+            return None
+        try:
+            return self._judge()
+        finally:
+            self.end()
+
+    def _video_marker_works(self):
+        """Some game ever logged its first picture: then "no picture" is a real signal."""
+        return any(r.get("video") for r in self._records(0))
+
+    def _judge(self):
         p = self.s.get("probation")
         if not p:
             return None
@@ -221,6 +260,8 @@ class MoonlightUpdater:
             kind = classify(rec)
             if kind == "bad" and self._pc_answered_at(rec.get("t0") or 0) is not True:
                 kind = "ignore"   # the PC may simply have been off or unreachable
+            if kind == "bad" and rec.get("rc") in (0, None) and not self._video_marker_works():
+                kind = "ignore"   # never seen a picture logged: can't tell "no picture" apart
             if kind == "good":
                 p["good"] += 1
                 p["bad"] = 0
@@ -241,11 +282,27 @@ class MoonlightUpdater:
         return None
 
     def allow_again(self):
-        """The person asked to let Moonlight update again after a rollback."""
-        r = self.priv(["unhold"])
-        self._apply(r)
-        self.s.pop("note", None)
-        self._save()
+        """The person asked to let Moonlight update again after a rollback, including
+        the version that was put back (its failures may not have been Moonlight's)."""
+        if not self.try_begin():
+            return
+        try:
+            r = self.priv(["unhold"])
+            self._apply(r)
+            self.s.pop("note", None)
+            self.s["bad"] = []
+            self.s["tried"] = {}
+            self._save()
+        finally:
+            self.end()
+
+    def check_now(self):
+        if not self.try_begin():
+            return
+        try:
+            self.check(force=True)
+        finally:
+            self.end()
 
     # ------------------------------------------------------------ for the UI
     def status(self):

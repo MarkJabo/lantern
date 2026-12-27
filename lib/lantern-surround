@@ -153,7 +153,10 @@ def main(argv):
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, lambda s, _f: child.send_signal(s))
     try:
-        return child.wait()
+        rc = child.wait()
+        # Killed by a signal: exit as a shell reports it (128 + n, e.g. 143 for
+        # Lantern's SIGTERM), not as 256 - n, so it isn't mistaken for a crash.
+        return 128 - rc if rc < 0 else rc
     finally:
         if pipe:
             rec, play, drops = pipe

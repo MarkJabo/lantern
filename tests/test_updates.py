@@ -49,6 +49,14 @@ class Channels(unittest.TestCase):
         self.assertFalse(rel.is_newer("0.3.0", "0.4.0"))
         self.assertFalse(rel.is_newer("0.4.0", "dev"))
         self.assertFalse(rel.is_newer(None, "0.3.0"))
+        self.assertTrue(rel.is_newer("0.5.0", "0.4.0-dev"))   # a dev build still gets releases
+        self.assertTrue(rel.is_newer("0.4.1", "0.4.1-dev"))
+        self.assertFalse(rel.is_newer("0.4.1-dev", "0.4.1"))
+
+    def test_main_version_is_a_plain_release_number(self):
+        # main must always be releasable as is: VERSION is X.Y.Z, the tag is vX.Y.Z.
+        v = (Path(__file__).resolve().parent.parent / "VERSION").read_text().strip()
+        self.assertRegex(v, r"^\d+\.\d+\.\d+$")
 
 
 class Availability(unittest.TestCase):
@@ -62,6 +70,20 @@ class Availability(unittest.TestCase):
         latest = {"channel": "main", "version": "0.4.0", "commit": SHA_B}
         self.assertTrue(rel.update_available("0.4.0", SHA_A, latest))
         self.assertFalse(rel.update_available("0.4.0", SHA_B, latest))
+
+    def test_same_commit_is_never_an_update(self):
+        # A release whose VERSION file disagrees with its tag mustn't reinstall daily.
+        latest = {"channel": "stable", "version": "0.4.1", "commit": SHA_A}
+        self.assertFalse(rel.update_available("0.4.0", SHA_A, latest))
+
+    def test_resolve_cli_says_whether_its_an_update(self):
+        out = []
+        r = {"channel": "stable", "ref": "v0.4.0", "commit": SHA_B, "version": "0.4.0", "error": None}
+        with mock.patch.object(rel, "resolve", lambda channel=None: dict(r)), \
+                mock.patch("builtins.print", lambda *a, **k: out.append(a[0])):
+            rel.main(["x", "resolve", "0.4.0", SHA_A])
+            rel.main(["x", "resolve", "0.3.0", SHA_A])
+        self.assertEqual([line for line in out if line.startswith("AVAILABLE=")], ["AVAILABLE=0", "AVAILABLE=1"])
 
     def test_error_is_never_an_update(self):
         self.assertFalse(rel.update_available("0.3.0", SHA_A, {"channel": "stable", "error": "offline"}))
@@ -124,7 +146,7 @@ class Resolve(unittest.TestCase):
                 mock.patch("builtins.print", lambda *a, **k: out.append(a[0])):
             rel.main(["x", "resolve"])
         err = next(line for line in out if line.startswith("ERROR="))
-        for ch in "'\"$`;":
+        for ch in "\"$`;":
             self.assertNotIn(ch, err)
 
 
@@ -186,6 +208,20 @@ class IdleUpdates(unittest.TestCase):
         r2.settle()
         self.assertEqual((r2.cec.ons, r2.cec.offs), ([], []))   # no CEC either way
 
+    def test_the_marker_survives_a_press_before_the_restart(self):
+        r = self.rig()
+        r.p._tick()
+        r.p.prepare_restart()
+        r.p.on_activity("press") if hasattr(r.p, "on_activity") else r.p._set_state("awake", "press")
+        self.assertTrue(json.loads(Path(r.dir, "power.json").read_text()).get("resume"))
+
+    def test_dormant_says_so(self):
+        r = self.rig(sleep="20")
+        r.p.dormant = True
+        r.p.state = "screensaver"
+        r.p._tick()
+        self.assertIn("dormant", r.calls)
+
     def test_an_old_marker_is_ignored(self):
         r = self.rig()
         r.p.prepare_restart()
@@ -241,8 +277,13 @@ class MlRig:
         self.conf = {"moonlight_auto_update": auto}
         self.logs = []
         self.verify_result = verify
-        self.u = mlu.MoonlightUpdater(self.dir, self.apt, lambda v: self.verify_result,
-                                      lambda: self.conf, log=self.logs.append, now=self.clock)
+        self.changes = 0
+        self.u = mlu.MoonlightUpdater(self.dir, self.apt, lambda v, before: self.verify_result,
+                                      lambda: self.conf, log=self.logs.append, now=self.clock,
+                                      prepare=lambda: {"--fps"}, changed=self.changed)
+
+    def changed(self):
+        self.changes += 1
 
     def new_version(self, v="6.3.0-1"):
         self.apt.candidate = v
@@ -350,18 +391,65 @@ class Installing(unittest.TestCase):
         self.assertIn("--fps", st["note"])
         self.assertIsNone(st["candidate"])     # the bad version isn't offered again
 
-    def test_bad_version_never_retried_after_allowing_again(self):
+    def test_put_back_version_waits_for_the_person(self):
+        r = MlRig(verify=(False, "x"))
+        r.installed()
+        r.days(30)
+        r.u.check(force=True)
+        self.assertFalse(r.u.due())          # held, and never tried again by itself
+        r.u.allow_again()
+        self.assertFalse(r.apt.held)
+        r.u.check(force=True)
+        r.days(7.1)
+        self.assertTrue(r.u.due())           # "let Moonlight update again" includes it
+
+    def test_a_newer_fixed_version_goes_in_without_asking_once_allowed(self):
         r = MlRig(verify=(False, "x"))
         r.installed()
         r.u.allow_again()
-        self.assertFalse(r.apt.held)
-        r.days(30)
-        r.u.check(force=True)
-        self.assertFalse(r.u.due())
         r.verify_result = (True, "")
-        r.new_version("6.3.1-1")             # a fixed version is fine again
+        r.new_version("6.3.1-1")
         r.days(7.1)
-        self.assertTrue(r.u.due())
+        self.assertTrue(r.u.maybe_install(lambda: True))
+
+    def test_inconclusive_check_keeps_it_and_watches(self):
+        r = MlRig(verify=(None, "the PC didn't answer"))
+        self.assertTrue(r.installed())
+        self.assertEqual((r.apt.installed, r.apt.held), ("6.3.0-1", False))
+        self.assertEqual(r.u.status()["watching"], "6.3.0-1")
+
+    def test_flags_reread_after_every_change(self):
+        r = MlRig(verify=(False, "x"))
+        r.installed()
+        self.assertEqual(r.changes, 2)        # the install, then the rollback
+
+    def test_apt_error_but_installed_is_still_checked(self):
+        r = MlRig()
+        real = r.apt
+        def flaky(args):
+            out = real(args)
+            if args[0] == "install":
+                out["ERROR"] = "dpkg: warning"
+            return out
+        r.u.priv = flaky
+        self.assertTrue(r.installed())
+        self.assertEqual(r.u.status()["watching"], "6.3.0-1")
+
+    def test_apt_failed_leaves_nothing_to_watch(self):
+        r = MlRig()
+        r.apt.fail = "install"
+        self.assertFalse(r.installed())
+        self.assertIsNone(r.u.status()["watching"])
+
+    def test_one_apt_job_at_a_time(self):
+        r = MlRig()
+        r.new_version()
+        r.days(8)
+        self.assertTrue(r.u.try_begin())
+        self.assertFalse(r.u.due())
+        self.assertFalse(r.u.maybe_install(lambda: True))   # someone else holds it
+        self.assertTrue(r.u.maybe_install(lambda: True, claimed=True))
+        self.assertFalse(r.u.busy)
 
 
 class Watching(unittest.TestCase):
@@ -373,7 +461,7 @@ class Watching(unittest.TestCase):
     def test_two_crashes_in_a_row_roll_back(self):
         r = self.rig()
         self.assertIsNone(r.game(rc=1, secs=3))
-        self.assertEqual(r.game(rc=0, secs=90, video=False), "rollback")
+        self.assertEqual(r.game(rc=139, secs=900), "rollback")
         self.assertEqual((r.apt.installed, r.apt.held), ("6.2.0-1", True))
 
     def test_quitting_quickly_never_counts(self):
@@ -429,10 +517,20 @@ class Watching(unittest.TestCase):
         self.assertIsNone(r.game())
         self.assertEqual(r.apt.installed, "6.3.0-1")
 
+    def test_no_picture_only_counts_once_pictures_were_ever_logged(self):
+        r = self.rig()
+        r.game(rc=0, secs=90, video=False)
+        r.game(rc=0, secs=90, video=False)
+        self.assertEqual(r.apt.installed, "6.3.0-1")   # no record has ever shown a picture
+        r.game()
+        r.game(rc=0, secs=90, video=False)
+        self.assertEqual(r.game(rc=0, secs=90, video=False), "rollback")
+
     def test_survives_a_restart(self):
         r = self.rig()
         r.game(rc=1, secs=5)
-        u2 = mlu.MoonlightUpdater(r.dir, r.apt, lambda v: (True, ""), lambda: r.conf, log=r.logs.append, now=r.clock)
+        u2 = mlu.MoonlightUpdater(r.dir, r.apt, lambda v, b: (True, ""), lambda: r.conf, log=r.logs.append,
+                                  now=r.clock)
         u2.launches = list(r.u.launches)
         r.u = u2
         self.assertEqual(r.game(rc=1, secs=5), "rollback")

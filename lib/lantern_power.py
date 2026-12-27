@@ -124,7 +124,9 @@ class Power:
     def _persist(self, extra=None):
         try:
             tmp = self.persist_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"state": self.state, "t": time.time(), **(extra or {})}))
+            # Once a restart for an update is coming, every write keeps saying so.
+            extra = {**getattr(self, "_resume", {}), **(extra or {})}
+            tmp.write_text(json.dumps({"state": self.state, "t": time.time(), **extra}))
             tmp.replace(self.persist_file)
         except OSError:
             pass
@@ -135,8 +137,9 @@ class Power:
         person had confirmed this wake, so nothing after the restart looks like a
         fresh, unconfirmed wake (no safety-net sleep, no CEC)."""
         with self.lock:
-            self._persist({"resume": True, "confirmed": self.confirmed,
-                           "idle": time.time() - self.last_input})
+            self._resume = {"resume": True, "confirmed": self.confirmed,
+                            "idle": time.time() - self.last_input}
+            self._persist()
 
     # ------------------------------------------------------------ settings
     def _minutes(self, key):
@@ -553,7 +556,7 @@ class Power:
         if not self.maybe_update:
             return
         if self.state == "asleep" or self.dormant:
-            self.maybe_update("asleep")
+            self.maybe_update("asleep" if self.state == "asleep" else "dormant")
         elif self.idle_update_ok(now):
             self.maybe_update("idle")
 

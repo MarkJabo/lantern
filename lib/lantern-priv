@@ -11,6 +11,14 @@ RELEASE=/opt/lantern/lib/lantern_release.py
 CHANNEL_FILE=/etc/lantern/channel
 ML_DIR=/var/lib/lantern/moonlight
 ML_LIST=/etc/apt/sources.list.d/moonlight-game-streaming-moonlight-qt.list
+# Lantern updates and Moonlight's apt work never overlap: both hold this lock.
+APT_LOCK=/run/lantern/apt.lock
+
+take_apt_lock() {
+  mkdir -p "$LOG_DIR"
+  exec 9>"$APT_LOCK"
+  flock -w "${1:-900}" 9
+}
 
 snapshot() {
   # Everything an update replaces, so a bad version can be undone.
@@ -79,18 +87,30 @@ do_update() {
     echo "STEP Checking for the latest version"
     # The channel decides what "latest" means: the newest release (stable,
     # the default) or a branch's newest commit (see lantern_release.py).
-    CHANNEL=stable REF="" SHA="" VER="" ERR=""
+    CHANNEL=stable REF="" SHA="" VER="" ERR="" AVAIL=""
     while IFS='=' read -r k v; do
       case "$k" in
         CHANNEL) CHANNEL="$v" ;; REF) REF="$v" ;; COMMIT) SHA="$v" ;;
-        VERSION) VER="$v" ;; ERROR) ERR="$v" ;;
+        VERSION) VER="$v" ;; ERROR) ERR="$v" ;; AVAILABLE) AVAIL="$v" ;;
       esac
-    done < <(python3 -I "$RELEASE" resolve 2>/dev/null)
+    done < <(python3 -I "$RELEASE" resolve "$(cat /opt/lantern/VERSION 2>/dev/null || echo 0)" \
+               "$(cat /opt/lantern/COMMIT 2>/dev/null || echo none)" 2>/dev/null)
     FAIL_MSG="$ERR"
     [ -n "$FAIL_MSG" ] || FAIL_MSG="Couldn't reach GitHub. Check the internet connection."
     [[ "$REF" =~ ^[A-Za-z0-9._-]+$ ]]
     [[ -z "$SHA" || "$SHA" =~ ^[0-9a-f]{40}$ ]]
-    echo "INFO channel $CHANNEL, version ${VER:-?}, ${SHA:+commit $SHA}${SHA:-tag $REF}"
+    if [ -n "$SHA" ]; then
+      echo "INFO channel $CHANNEL, version ${VER:-?}, commit $SHA"
+    else
+      echo "INFO channel $CHANNEL, version ${VER:-?}, tag $REF"
+    fi
+    if [ "${AUTO:-0}" = 1 ] && [ "$AVAIL" != 1 ]; then
+      # Automatic updates only ever install something newer (stable: a higher
+      # release; a branch: a different commit), whatever the API believed.
+      echo "INFO nothing newer to install"
+      echo "DONE current"
+      return 0
+    fi
   TMP="$(mktemp -d)"
   trap 'rm -rf "$TMP"' EXIT
   echo "STEP Downloading"
@@ -99,6 +119,8 @@ do_update() {
   SRC="$(find "$TMP" -mindepth 1 -maxdepth 1 -type d | head -n1)"
   fi
   [ -f "$SRC/install.sh" ]
+  FAIL_MSG="Moonlight is being updated. Try again in a few minutes."
+  take_apt_lock 900
   echo "STEP Installing"
   FAIL_MSG="Couldn't save the current version before updating."
   LANTERN_USER="$(sed -n 's/^User=//p' /etc/systemd/system/lantern-api.service | head -n1)"
@@ -118,7 +140,7 @@ do_update() {
   fi
   if [ -n "$REASON" ]; then
     echo "INFO rolling back: $REASON"
-    logger -t lantern-update "update to ${SHA:0:7}${SHA:-$REF} failed ($REASON); rolling back"
+    logger -t lantern-update "update to ${SHA:-$REF} failed ($REASON); rolling back"
     if rollback "$SESSION_WAS_ACTIVE"; then
       echo "FAIL The new version didn't work ($REASON), so Lantern went back to the version you had."
     else
@@ -151,6 +173,7 @@ moonlight_pkg() {
       ;;
     install)
       [[ "${2:-}" =~ ^[0-9][A-Za-z0-9.+~:-]*$ ]] || { echo "ERROR=not a version"; return 2; }
+      take_apt_lock 600 || { echo "ERROR=a Lantern update is running"; return 1; }
       case "$(moonlight_user_mode)" in stream | moonlight) echo "ERROR=a game is running"; return 1 ;; esac
       apt-cache madison moonlight-qt | awk -F'|' '{gsub(/ /, "", $2); print $2}' | grep -qxF "$2" \
         || { echo "ERROR=version $2 isn't offered"; return 1; }
@@ -168,6 +191,7 @@ moonlight_pkg() {
         "moonlight-qt=$2" >/dev/null 2>&1 || { echo "ERROR=apt couldn't install Moonlight $2"; return 1; }
       ;;
     rollback)
+      take_apt_lock 600 || { echo "ERROR=a Lantern update is running"; return 1; }
       deb="$(ls "$ML_DIR"/*.deb 2>/dev/null | head -n1)"
       [ -n "$deb" ] || { echo "ERROR=no earlier Moonlight version was kept"; return 1; }
       case "$(moonlight_user_mode)" in stream | moonlight) echo "ERROR=a game is running"; return 1 ;; esac
@@ -274,6 +298,9 @@ case "${1:-}" in
     fi
     ;;
   update)
+    # update [--auto]: --auto (Lantern's own automatic updates) only ever installs something newer.
+    AUTO=0
+    for a in "${@:2}"; do [ "$a" = --auto ] && AUTO=1; done
     if [ "${2:-}" = "--now" ]; then
       do_update
       rc=$?
@@ -289,8 +316,9 @@ case "${1:-}" in
     chmod 755 "$LOG_DIR"
     chmod 644 "$LOG"
     systemctl reset-failed lantern-update.service 2>/dev/null || true
+    if [ "$AUTO" = 1 ]; then set -- update --now --auto; else set -- update --now; fi
     systemd-run --unit=lantern-update --description="Lantern update" --collect --quiet \
-      /usr/local/lib/lantern/lantern-priv update --now
+      /usr/local/lib/lantern/lantern-priv "$@"
     echo "Update started. Progress: $LOG"
     ;;
   channel)
@@ -309,6 +337,17 @@ case "${1:-}" in
     echo "$2"
     ;;
   moonlight)
+    case "${2:-}" in
+      install | rollback)
+        if [ -z "${LANTERN_ML_UNIT:-}" ]; then
+          # In a unit of its own, so restarting lantern-api (which asked) can't
+          # kill dpkg halfway. --wait --pipe: same output and exit status.
+          exec systemd-run --unit="lantern-moonlight-$$" --description="Lantern: Moonlight $2" \
+            --wait --pipe --quiet --collect --setenv=LANTERN_ML_UNIT=1 \
+            /usr/local/lib/lantern/lantern-priv moonlight "$2" "${3:-}"
+        fi
+        ;;
+    esac
     moonlight_pkg "${2:-}" "${3:-}"
     ;;
   *)

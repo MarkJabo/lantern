@@ -26,7 +26,8 @@ STABLE = "stable"
 UA = {"User-Agent": "lantern-updater"}
 BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
-TAG_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+TAG_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")          # a release: plain X.Y.Z only
+VER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?$")
 
 
 def valid_channel(name):
@@ -43,9 +44,12 @@ def read_channel(path=None):
 
 
 def version_key(v):
-    """(1, 2, 3) for "1.2.3" or "v1.2.3"; None for anything else."""
-    m = TAG_RE.match((v or "").strip())
-    return tuple(int(x) for x in m.groups()) if m else None
+    """Sortable key for "1.2.3", "v1.2.3" or "1.2.3-dev" (a pre-release sorts
+    below its plain version, as in semver); None for anything else."""
+    m = VER_RE.match((v or "").strip())
+    if not m:
+        return None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3)), 0 if m.group(4) else 1)
 
 
 def is_newer(candidate, installed):
@@ -95,14 +99,14 @@ def latest_release_tag():
     try:
         body, _ = _get(f"https://api.github.com/repos/{REPO}/releases/latest", "application/vnd.github+json")
         tag = json.loads(body).get("tag_name", "")
-        if version_key(tag):
+        if TAG_RE.match(tag or ""):
             return tag
     except Exception:
         pass
     try:
         _, final = _get(f"https://github.com/{REPO}/releases/latest")
         m = re.search(r"/releases/tag/([^/?#]+)$", final)
-        if m and version_key(m.group(1)):
+        if m and TAG_RE.match(m.group(1)):
             return m.group(1)
     except Exception:
         pass
@@ -142,17 +146,23 @@ def update_available(installed_version, installed_commit, latest):
     if latest.get("error"):
         return False
     if latest.get("channel", STABLE) == STABLE:
+        if latest.get("commit") and latest["commit"] == installed_commit:
+            return False  # already that exact release, whatever its VERSION file says
         return is_newer(latest.get("version"), installed_version)
     return bool(latest.get("commit") and latest["commit"] != installed_commit)
 
 
 def main(argv):
     if argv[1:2] == ["resolve"]:
+        # resolve [INSTALLED_VERSION INSTALLED_COMMIT]: also says whether it's an update.
         r = resolve()
-        for k in ("channel", "ref", "commit", "version", "error"):
-            v = r[k] or ""
-            # Shell-safe by construction: nothing but these characters goes out.
-            v = re.sub(r"[^A-Za-z0-9._/ ,()-]", "", str(v))
+        if len(argv) >= 4:
+            r["available"] = "1" if update_available(argv[2], argv[3], r) else "0"
+        for k in ("channel", "ref", "commit", "version", "error", "available"):
+            if k not in r:
+                continue
+            # Safe for `read` by construction (never eval'd): only these characters go out.
+            v = re.sub(r"[^A-Za-z0-9._/ ,()'-]", "", str(r[k] or ""))
             print(f"{k.upper()}={v}")
         return 0 if not r["error"] else 1
     if argv[1:2] == ["valid"] and len(argv) == 3:

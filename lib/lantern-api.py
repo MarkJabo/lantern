@@ -1128,7 +1128,10 @@ def update_state():
     return {"state": state, "step": steps[-1] if steps else "", "message": fail, "log": lines[-8:]}
 
 
-def start_update():
+def start_update(auto=False):
+    """auto: Lantern's own automatic update; lantern-priv then installs only something newer."""
+    if MLUPDATE.busy:
+        return False, "Moonlight is being updated. Try again in a few minutes."
     if MOCK:
         def fake():
             UPDATE_LOG.parent.mkdir(parents=True, exist_ok=True)
@@ -1140,7 +1143,7 @@ def start_update():
                 f.write("DONE mock\n")
         threading.Thread(target=fake, daemon=True).start()
         return True, "started"
-    code, out = run(["sudo", "-n", PRIV, "update"], timeout=20)
+    code, out = run(["sudo", "-n", PRIV, "update", *(["--auto"] if auto else [])], timeout=20)
     if code != 0:
         return False, out.strip().splitlines()[-1] if out.strip() else "Update couldn't start"
     return True, "started"
@@ -1243,35 +1246,53 @@ def update_check_loop():
         except Exception as e:
             log(f"update check: {e!r}")
         try:
-            if not MOCK:
-                MLUPDATE.check()  # weekly; it keeps its own time
+            if not MOCK and MLUPDATE.try_begin():
+                try:
+                    MLUPDATE.check()  # weekly; it keeps its own time
+                finally:
+                    MLUPDATE.end()
         except Exception as e:
             log(f"moonlight update check: {e!r}")
         time.sleep(6 * 3600)
 
 
+def lantern_update_due():
+    """The latest version to install automatically, or None. One attempt per version per day."""
+    if not UPDATE["available"] or not load_settings().get("auto_update", True):
+        return None
+    latest = UPDATE["latest"] or {}
+    key = latest.get("commit") or latest.get("ref")
+    tried = read_json(UPDATE_TRIED_FILE, {})
+    if not key or (tried.get("commit") == key and time.time() - tried.get("t", 0) < 86400):
+        return None  # a failing update can't loop
+    if update_state()["state"] == "running":
+        return None
+    return key
+
+
 def maybe_auto_update(why="asleep"):
-    """Called by the power manager when nobody is using Lantern: asleep, or
-    (with sleep off) untouched for a long time. Installs a pending update once."""
+    """Called by the power manager when nobody is using Lantern: asleep ("asleep"),
+    idle past the sleep time with the TV left alone ("dormant"), or untouched for
+    a long time with sleep off ("idle"). Installs a pending update once."""
     if MLUPDATE.busy:
         return
-    if not UPDATE["available"] or not load_settings().get("auto_update", True):
-        if not MOCK and MLUPDATE.due():
+    key = lantern_update_due()
+    if key:
+        check_updates(force=True)  # the channel may have changed since the last check
+        key = lantern_update_due()
+    if not key:
+        # Nothing for Lantern (or not today): Moonlight's turn.
+        if not MOCK and MLUPDATE.due() and MLUPDATE.try_begin():
             threading.Thread(target=MLUPDATE.maybe_install, args=(selected_host_online,),
-                             daemon=True, name="moonlight-update").start()
+                             kwargs={"claimed": True}, daemon=True, name="moonlight-update").start()
         return
-    sha = (UPDATE["latest"] or {}).get("commit")
-    tried = read_json(UPDATE_TRIED_FILE, {})
-    if not sha or (tried.get("commit") == sha and time.time() - tried.get("t", 0) < 86400):
-        return  # one attempt per version per day, so a failing update can't loop
-    if update_state()["state"] == "running":
-        return
-    write_json(UPDATE_TRIED_FILE, {"commit": sha, "t": time.time()})
-    log(f"automatic update to {(UPDATE['latest'] or {}).get('version') or ''} {sha[:7]} "
-        f"({'Lantern is asleep' if why == 'asleep' else 'untouched for a long time, sleep is off'})")
-    if why == "idle":
-        POWER.prepare_restart()  # come back to the screensaver, not an awake launcher
-    start_update()
+    write_json(UPDATE_TRIED_FILE, {"commit": key, "t": time.time()})
+    log(f"automatic update to {(UPDATE['latest'] or {}).get('version') or ''} {key[:7]} ("
+        + {"asleep": "Lantern is asleep", "dormant": "idle, TV left alone",
+           "idle": "untouched for a long time, sleep is off"}.get(why, why) + ")")
+    if why in ("idle", "dormant"):
+        POWER.prepare_restart()  # come back to the screensaver, not an awake, unconfirmed launcher
+    start_update(auto=True)
 
 
 # ---------------------------------------------------------------- Moonlight updates
@@ -1294,16 +1315,26 @@ def selected_host_online():
     return bool(h and (STATUS.get(h["address"]) or {}).get("online"))
 
 
-def verify_moonlight(version):
-    """Right after installing a new Moonlight: does it still do what Lantern needs?"""
+def moonlight_flags_now():
+    """The installed Moonlight's stream options, freshly asked (taken before an update)."""
     global _flag_cache
-    before = supported_flags()
-    code, out = run([MOONLIGHT, "--version"], timeout=20, env_extra=QT_HEADLESS)
-    upstream = version.split(":")[-1].split("-")[0]
-    if upstream not in out:
-        return False, f"--version said {out.strip().splitlines()[-1:] or ['nothing']}"
     _flag_cache = None
-    after = supported_flags()
+    return set(supported_flags())
+
+
+def moonlight_changed():
+    global _flag_cache
+    _flag_cache = None  # the next launch asks the Moonlight that's installed now
+
+
+def verify_moonlight(version, before):
+    """Right after installing a new Moonlight: does it still do what Lantern needs?
+    (ok, why); ok None = inconclusive, the PC didn't answer."""
+    code, out = run([MOONLIGHT, "--version"], timeout=20, env_extra=QT_HEADLESS)
+    m = re.match(r"(?:\d+:)?(\d+(?:\.\d+)+)", version)
+    if not m or m.group(1) not in out:
+        return False, f"--version said {(out.strip().splitlines() or ['nothing'])[-1][:80]}"
+    after = moonlight_flags_now()
     used = {f for s in SETTINGS_SCHEMA for f in (s.get("flag"), s.get("noflag")) if f}
     missing = sorted((before & used) - after) if before else sorted({"--resolution", "--fps", "--bitrate"} - after)
     if missing:
@@ -1312,11 +1343,14 @@ def verify_moonlight(version):
     if h:
         code, out = run([MOONLIGHT, "list", h["address"]], timeout=45, env_extra=QT_HEADLESS)
         if code != 0:
-            return False, f"list {h.get('name') or 'PC'} failed (exit {code})"
+            if serverinfo(h["address"], timeout=3) is None:
+                return None, f"the PC didn't answer for list (exit {code})"
+            return False, f"list failed while the PC answered (exit {code})"
     return True, ""
 
 
-MLUPDATE = lantern_mlupdate.MoonlightUpdater(STATE_DIR, moonlight_priv, verify_moonlight, load_settings, log=log)
+MLUPDATE = lantern_mlupdate.MoonlightUpdater(STATE_DIR, moonlight_priv, verify_moonlight, load_settings, log=log,
+                                             prepare=moonlight_flags_now, changed=moonlight_changed)
 
 
 def after_stream():
@@ -2272,7 +2306,7 @@ class Handler(BaseHTTPRequestHandler):
                 act = b.get("action")
                 if act == "check":
                     if not MOCK:
-                        MLUPDATE.check(force=True)
+                        MLUPDATE.check_now()
                 elif act == "allow":
                     if not MOCK:
                         MLUPDATE.allow_again()
