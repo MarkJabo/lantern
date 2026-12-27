@@ -127,6 +127,7 @@ class CEC:
         self.enabled = lambda: True       # () -> bool: "Control the TV" is on (off: Lantern sends nothing)
         self.on_other_claim = None  # () -> None: another device took the screen
         self.on_tv_gone = None      # () -> None: the TV went to standby or Lantern lost track of it
+        self.on_input = None        # () -> None: the TV's input changed, or became unknown
         self.us_at = -1e9           # when the TV (or Lantern, for a press) last made Lantern the input
         self._claim_gen = 0         # bumped by every other device's claim: cancels a pending one
         self.other_claim_at = -1e9  # when another device last claimed the screen (even an "echo")
@@ -410,6 +411,8 @@ class CEC:
         self.active_phys, self.tv_power, self.confirmed_us = None, None, False
         if self.on_tv_gone:
             self.on_tv_gone()
+        if self.on_input:
+            self.on_input()
 
     def address_event(self, line, now=None):
         """An adapter event from the listener, e.g. 'State Change: PA: 2.0.0.0, LA mask: 0x0100'.
@@ -453,7 +456,10 @@ class CEC:
             ours = " (Lantern)" if phys == self.phys else ""
             self.log(f"cec: TV input is now {phys}{ours}, announced by {who}")
             self.bus(f"NOTE TV input is now {phys}{ours}, announced by {who}")
+        changed = phys != self.active_phys
         self.active_phys, self.active_from = phys, who
+        if changed and self.on_input:
+            self.on_input()
 
     def heard(self, raw, now=None):
         """One message from the bus (raw bytes: header, opcode, operands).

@@ -271,7 +271,14 @@ h2 { font-weight: 600; font-size: .9rem; letter-spacing: .14em; text-transform: 
   display: none; place-items: center; animation: fade .2s; }
 .scrim.open { display: grid; }
 @keyframes fade { from { opacity: 0 } }
-.modal { width: 56rem; max-width: 90vw; background: var(--ink-2); border: 1px solid var(--line); border-radius: 1.4rem; padding: 2.6rem; box-shadow: 0 2rem 4rem rgba(0,0,0,.5); animation: rise .25s var(--ease); }
+.modal { width: 56rem; max-width: 90vw; background: var(--ink-2); border: 1px solid var(--line); border-radius: 1.4rem; padding: 2.6rem; box-shadow: 0 2rem 4rem rgba(0,0,0,.5); animation: rise .25s var(--ease);
+  /* Always fits the screen (any TV, any interface size): taller content scrolls
+     inside, following focus (keepInView), with soft edges where more is hidden. */
+  max-height: calc(100vh - 4rem); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+.modal::-webkit-scrollbar { display: none; }
+.modal.more-below { -webkit-mask-image: linear-gradient(#000 calc(100% - 4rem), transparent); mask-image: linear-gradient(#000 calc(100% - 4rem), transparent); }
+.modal.more-above { -webkit-mask-image: linear-gradient(transparent, #000 4rem); mask-image: linear-gradient(transparent, #000 4rem); }
+.modal.more-above.more-below { -webkit-mask-image: linear-gradient(transparent, #000 4rem, #000 calc(100% - 4rem), transparent); mask-image: linear-gradient(transparent, #000 4rem, #000 calc(100% - 4rem), transparent); }
 .modal h1 { font-size: 2.6rem; margin-bottom: .6rem; }
 .modal .actions { margin-top: 2rem; }
 .pin { display: flex; gap: 1rem; margin: 2rem 0; }
@@ -750,6 +757,16 @@ function keepInView(el) {
     const want = Math.max(0, Math.min(top - box * .35, inner.scrollHeight - box));
     setInnerY(inner, want);
   }
+  const modal = el.closest("#modal");
+  if (modal && modal.scrollHeight > modal.clientHeight + 1) {
+    // Keep the focused item clear of the soft edges, scrolling as little as possible.
+    const m = modal.getBoundingClientRect(), r = el.getBoundingClientRect();
+    const edge = parseFloat(getComputedStyle(document.documentElement).fontSize) * 5;
+    if (r.top < m.top + edge) modal.scrollTop -= m.top + edge - r.top;
+    else if (r.bottom > m.bottom - edge) modal.scrollTop += r.bottom - (m.bottom - edge);
+    if (el === $(".f", modal)) modal.scrollTop = 0;   // the first item: show the title too
+    modalEdges();
+  }
   const col = el.closest(".col");
   if (col && col.scrollHeight > col.clientHeight) {
     col.scrollTop = el.offsetTop - col.offsetTop - col.clientHeight * .3;
@@ -974,6 +991,21 @@ function wakeFromUI(src) {
   api("/api/activity", { kind: src === "kb" ? "keyboard" : "controller" }).catch(() => {});
 }
 
+// --- another input on screen (the TV shows another device, no game running)
+// The Pi decides (power status "elsewhere"); controllers are already held back
+// there. Keyboard keys and the mouse reach the page directly, so drop them here
+// before any other handler sees them: nothing may happen behind the other
+// device's picture. A keyboard's Home or Windows key brings Lantern back (the
+// Pi reads that key from the keyboard itself).
+const elsewhere = () => !!S.power.elsewhere;
+for (const type of ["keydown", "keyup", "keypress", "pointerdown", "pointerup", "pointermove", "mousedown",
+                    "mouseup", "mousemove", "click", "dblclick", "auxclick", "contextmenu", "wheel"]) {
+  addEventListener(type, e => {
+    if (!elsewhere()) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+  }, { capture: true, passive: false });
+}
+
 // --- keyboard / remote
 const KEYMAP = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", Enter: "a", " ": "a" };
 addEventListener("keydown", e => {
@@ -1057,7 +1089,7 @@ const gpWant = {};
 function pollPads() {
   const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(Boolean) : [];
   const want = { up: false, down: false, left: false, right: false, a: false, b: false, lb: false, rb: false, start: false, select: false, y: false };
-  if (!bridgeActive()) {
+  if (!bridgeActive() && !elsewhere()) {
     for (const g of pads) {
       const btn = i => g.buttons[i] && g.buttons[i].pressed;
       const ax = g.axes[0] || 0, ay = g.axes[1] || 0;
@@ -2339,11 +2371,20 @@ function displayExplain() {
 
 // ============================================================ modals
 let modalReturn = null, modalKeyboardHandler = null;
+function modalEdges() {
+  const m = $("#modal");
+  if (!m) return;
+  m.classList.toggle("more-above", m.scrollTop > 2);
+  m.classList.toggle("more-below", m.scrollTop + m.clientHeight < m.scrollHeight - 2);
+}
+document.getElementById("modal")?.addEventListener("scroll", () => modalEdges(), { passive: true });
 function openModal(html) {
   if (!$("#scrim.open")) { modalReturn = document.activeElement; Sound.play("open"); }
   modalKeyboardHandler = null;
   $("#modal").innerHTML = html;
+  $("#modal").scrollTop = 0;
   $("#scrim").classList.add("open");
+  requestAnimationFrame(modalEdges);
   // The primary button is always the safe choice (never "Quit game"), so it gets focus.
   setTimeout(() => focusEl($(".f.primary", $("#modal")) || $(".f", $("#modal"))), 30);
 }
@@ -2806,6 +2847,7 @@ function applyPower(p) {
     if (p.state === "awake") S.wokeAt = Date.now();
     releaseAll();
   }
+  if (p.elsewhere) { releaseAll(); try { MouseCursor.hide(); } catch {} }
   // One idle visual: the screensaver, also while asleep (the TV is usually
   // off then; when it was left on, this is what it shows).
   if (p.state === "screensaver" || p.state === "asleep") Saver.start(); else Saver.stop();

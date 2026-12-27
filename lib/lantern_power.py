@@ -28,6 +28,17 @@ Hard rules for the TV (HDMI-CEC "turn on" and "switch to Lantern"):
 The TV input is only switched when Lantern was asleep, or on the Home / PS /
 Xbox button while the TV isn't already showing Lantern, so a bumped
 controller doesn't hijack the TV while someone watches something else.
+
+Another input on screen (elsewhere()): awake or in the screensaver, no game
+streaming, and the TV known (HDMI-CEC) to show another device. Then every
+controller button is swallowed: no navigation, launches or sounds behind the
+other device's picture, and it doesn't count as someone using Lantern. Only
+Home / PS / Xbox does something: it switches the TV to Lantern, and that
+press does nothing else. Keyboards: Home or the Windows key does the same;
+other keys and the mouse are dropped by the UI (it gets "elsewhere" in the
+power status). While asleep any button still wakes Lantern and the TV; during
+a game any button still brings the TV back to the game; and when the input
+isn't known (CEC off, nothing announced) everything works as usual.
 """
 
 import json
@@ -46,6 +57,10 @@ BOOT_GRACE_S = 120      # a controller reconnecting this soon after the Pi boots
 TV_POLL_S = 30          # ask the TV whether it's on this often, in every state (a query only)
 IDLE_UPDATE_S = 2 * 3600   # sleep off: updates may go in after this long with nobody touching Lantern
 RESUME_S = 15 * 60      # a restart for an update this recent comes back as it was (see prepare_restart)
+HOME_GRACE_S = 10       # after Home switched the TV to Lantern, buttons work at once (the TV's answer may lag)
+# Keys that bring Lantern back from another input on a keyboard: its Home key,
+# or the Windows / Super key (a keyboard's counterpart of the PS / Xbox button).
+KEYBOARD_HOME_KEYS = {"KEY_HOME", "KEY_LEFTMETA", "KEY_RIGHTMETA", "KEY_HOMEPAGE"}
 
 
 class Power:
@@ -63,6 +78,7 @@ class Power:
             cec.enabled = self._cec_on
             cec.on_other_claim = self._other_device_claimed
             cec.on_tv_gone = self._tv_gone
+            cec.on_input = self._input_changed
         except AttributeError:
             pass
         self.settings = settings          # () -> dict of current settings
@@ -92,6 +108,8 @@ class Power:
         self.confirmed = False
         self.woke_from_sleep = False      # the unconfirmed wake came out of sleep (not a restart)
         self.ui_wake = True               # the UI's own input may wake Lantern (only without the bridge)
+        self.home_switch_at = 0           # when Home last switched the TV to Lantern
+        self._elsewhere_was = False
         self.started = time.monotonic()   # monotonic: the Pi's clock jumps when it syncs at boot
         self._usb_keys = None             # USB controllers seen; None until the first scan
         self._usb_gone = {}               # USB controller -> when it disappeared (monotonic)
@@ -155,6 +173,7 @@ class Power:
         if self.timer_deadline:
             left = max(0, int(self.timer_deadline - time.time()))
         return {"state": self.state, "mode": self.mode, "idle": int(time.time() - self.last_input),
+                "elsewhere": self.elsewhere(),
                 "screensaver_min": self._minutes("screensaver"), "sleep_min": self._minutes("sleep_after"),
                 "timer_left": left, "timer_minutes": self.timer_minutes}
 
@@ -242,6 +261,39 @@ class Power:
         if self.tv_owned:
             self.log("power: another device took the screen; Lantern won't turn the TV off for idling")
         self.tv_owned = False
+        self.home_switch_at = 0  # it took the screen after Lantern's switch: ignore buttons again
+        self._input_changed()
+
+    def elsewhere(self):
+        """The TV is known to show another device, and Lantern is awake or in the
+        screensaver with no game streaming. Unknown is never "elsewhere"."""
+        if self.state == "asleep" or self.mode != "launcher" or not self._cec_on():
+            return False
+        if time.time() - self.home_switch_at < HOME_GRACE_S:
+            return False
+        if getattr(self.cec, "tv_power", None) == "standby":
+            return False
+        return self._input_known() is False
+
+    def _input_changed(self):
+        """The TV's input changed (or Lantern lost track of it): tell the UI at once."""
+        now = self.elsewhere()
+        if now != self._elsewhere_was:
+            self._elsewhere_was = now
+            self.log("power: the TV shows another input; controller buttons are ignored except Home / PS / Xbox"
+                     if now else "power: buttons drive Lantern again")
+            self.hub.publish("power", self.status())
+
+    def _home_switch(self, why):
+        """Home / PS / Xbox (or a keyboard's Home key) while the TV shows another input."""
+        self.home_switch_at = time.time()
+        self.last_input = time.time()
+        self.confirmed = True
+        if self.state != "awake":
+            self.wake(why, switch_input=True, trigger="home")
+        else:
+            self.tv_on(why, "home")
+        self._input_changed()
 
     def _tv_gone(self):
         """The TV went to standby, or Lantern lost track of it: whatever Lantern
@@ -316,6 +368,15 @@ class Power:
                         self.log(f"power: asleep; ignored TV remote key {button} (not a wake trigger)")
                     self.swallowed.add(button)
                     return False
+            if source == "pad" and self.elsewhere():
+                # Another device is on screen: nothing happens behind its picture.
+                if down:
+                    self.swallowed.add(button)
+                    if button == "home":
+                        self._home_switch("Home button (TV on another input)")
+                    return False
+                self.swallowed.discard(button)
+                return False
             if down:
                 self.last_input = time.time()
                 self.confirmed = True
@@ -366,6 +427,13 @@ class Power:
                 # as someone using Lantern.
                 if self.state == "awake":
                     self.last_input = time.time()
+                return
+            if kind in ("pad", "keyboard") and self.elsewhere():
+                # Another device is on screen: a press there isn't someone using
+                # Lantern. A keyboard's Home / Windows key brings Lantern back
+                # (controllers' Home goes through gate()).
+                if kind == "keyboard" and button in KEYBOARD_HOME_KEYS:
+                    self._home_switch(f"keyboard {button} (TV on another input)")
                 return
             self.last_input = time.time()
             if kind == "remote":
@@ -500,6 +568,8 @@ class Power:
                 if self.on_mode:
                     self.on_mode(mode)
                 self.hub.publish("power", self.status())
+
+            self._input_changed()
 
             # Sleep timer (runs during streams too)
             if self.timer_deadline and now >= self.timer_deadline:

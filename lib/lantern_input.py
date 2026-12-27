@@ -532,7 +532,9 @@ class InputBridge:
                 return False
             if d.kind == "keyboard":
                 if ev.value:
-                    self._activity("keyboard")
+                    # The key's name, so Home / Windows can bring Lantern back from another input.
+                    key = E.KEY.get(ev.code, ev.code)
+                    self._activity("keyboard", key[0] if isinstance(key, list) else str(key))
                 return False
             b = (self.remotemap if d.kind == "remote" else self.keymap).get(ev.code)
             if ev.value:
