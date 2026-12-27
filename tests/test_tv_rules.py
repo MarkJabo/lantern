@@ -95,7 +95,7 @@ class Restarts(unittest.TestCase):
 
     def test_update_while_asleep_never_turns_the_tv_on(self):
         r = asleep_rig()
-        r.p.maybe_update = lambda: None
+        r.p.maybe_update = lambda why="asleep": None
         for _ in range(3):
             r.p._tick()
         r2 = r.restart()  # the update restarts the API

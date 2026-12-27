@@ -21,7 +21,11 @@ rm -f /etc/udev/rules.d/60-lantern-uinput.rules /etc/systemd/journald.conf.d/50-
 for cfg in /boot/firmware/config.txt /boot/config.txt; do
   [ -f "$cfg" ] && sed -i '/^# >>> lantern: built-in Bluetooth off/,/^# <<< lantern$/d' "$cfg"
 done
-rm -rf /usr/local/lib/lantern /opt/lantern /opt/lantern.prev /run/lantern
+rm -rf /usr/local/lib/lantern /opt/lantern /opt/lantern.prev /run/lantern /etc/lantern /var/lib/lantern
+# Lantern holds Moonlight at a version after undoing a bad update; let apt update it again.
+if [ -f /etc/apt/sources.list.d/moonlight-game-streaming-moonlight-qt.list ] && apt-mark showhold 2>/dev/null | grep -qx moonlight-qt; then
+  apt-mark unhold moonlight-qt >/dev/null || true
+fi
 
 echo "Lantern removed. Moonlight, Tailscale, controller drivers and your settings are still here."
 echo "Reboot to return to your previous setup."

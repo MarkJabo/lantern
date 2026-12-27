@@ -5,7 +5,19 @@ case "${1:-}" in
   ""|start) exec sudo -n "$PRIV" launcher ;;
   logs)     tail -n 60 "$HOME"/.local/state/lantern/*.log; journalctl -u lantern-api -u lantern-session -u lantern-update -n 40 --no-pager ;;
   restart)  sudo systemctl restart lantern-api lantern-session ;;
-  version)  echo "Lantern $(cat /opt/lantern/VERSION 2>/dev/null || echo unknown) ($(cut -c1-7 /opt/lantern/COMMIT 2>/dev/null || echo "?"))" ;;
+  version)  echo "Lantern $(cat /opt/lantern/VERSION 2>/dev/null || echo unknown) ($(cut -c1-7 /opt/lantern/COMMIT 2>/dev/null || echo "?")), channel $(cat /etc/lantern/channel 2>/dev/null || echo stable)" ;;
+  channel)
+    # stable (the default): published releases only. main or another branch:
+    # that branch's newest commit, for testing unreleased work on this Pi.
+    if [ -z "${2:-}" ]; then
+      echo "Channel: $(cat /etc/lantern/channel 2>/dev/null || echo stable)"
+      echo "Change it with: lantern channel stable|main|<branch>, then: lantern update"
+      exit 0
+    fi
+    sudo -n "$PRIV" channel "$2" >/dev/null || exit 1
+    echo "Channel: $2. Run 'lantern update' to install its newest version now, or wait for the automatic update."
+    [ "$2" = stable ] && echo "(Automatic updates on stable only move to a newer release, never back.)"
+    ;;
   update)
     # Updating restarts the launcher (and sometimes Bluetooth): never mid-game.
     if [ "$(cat "$HOME/.local/state/lantern/mode" 2>/dev/null)" = stream ] && [ "${2:-}" != "--force" ]; then
@@ -19,9 +31,9 @@ case "${1:-}" in
       [ -f "$LOG" ] && grep -qE '^(DONE|FAIL)' "$LOG" && break
       sleep 0.5
     done
-    sed -n 's/^STEP /  ● /p; s/^FAIL /  ✕ /p; s/^DONE \(.......\).*/  ✓ Updated to \1/p' "$LOG"
+    sed -n 's/^STEP /  ● /p; s/^FAIL /  ✕ /p; s/^DONE \(.\{1,7\}\).*/  ✓ Updated to \1/p; s/^INFO channel \(.*\)/  ● Channel \1/p' "$LOG"
     grep -q '^DONE' "$LOG"
     ;;
   uninstall) exec sudo /opt/lantern/uninstall.sh ;;
-  *) echo "usage: lantern [start|logs|restart|update|version|uninstall]" ;;
+  *) echo "usage: lantern [start|logs|restart|update|version|channel [stable|main|<branch>]|uninstall]" ;;
 esac

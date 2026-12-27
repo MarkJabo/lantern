@@ -44,6 +44,8 @@ START_GRACE_S = 45      # a controller reporting in this soon after start was al
 IDLE_OFF_MIN_AWAY_S = 3  # back sooner after Lantern turned it off: it reconnected by itself
 BOOT_GRACE_S = 120      # a controller reconnecting this soon after the Pi boots was already on
 TV_POLL_S = 30          # ask the TV whether it's on this often, in every state (a query only)
+IDLE_UPDATE_S = 2 * 3600   # sleep off: updates may go in after this long with nobody touching Lantern
+RESUME_S = 15 * 60      # a restart for an update this recent comes back as it was (see prepare_restart)
 
 
 class Power:
@@ -97,29 +99,44 @@ class Power:
         # Hooks set by the API
         self.end_stream = None            # () -> None: stop Moonlight
         self.wake_host = None             # () -> None: Wake-on-LAN the selected host if it's offline
-        self.maybe_update = None          # () -> None: install a pending update (called while asleep)
+        self.maybe_update = None          # (why) -> None: install a pending update ("asleep" or "idle")
         self.on_mode = None               # (mode) -> None: the screen changed (launcher / stream / ...)
         self.hdmi_connected = lambda: self._hdmi_connected()  # looked up at call time (tests replace it)
         self._restore()
 
     # ------------------------------------------------------------ persistence
     def _restore(self):
-        """Stay asleep across any restart: an update, a crash, a reboot."""
+        """Stay asleep across any restart: an update, a crash, a reboot.
+        Restarted for an idle update (sleep off): back to the screensaver, as it was."""
         try:
             data = json.loads(self.persist_file.read_text())
             if data.get("state") == "asleep":
                 self.state = "asleep"
                 self.log("power: was asleep before this start; staying asleep")
-        except (OSError, ValueError):
+            elif data.get("resume") and 0 <= time.time() - data.get("t", 0) < RESUME_S:
+                self.state = "screensaver"
+                self.confirmed = bool(data.get("confirmed"))
+                self.last_input = time.time() - max(0, float(data.get("idle", 0)))
+                self.log("power: restarted for an update while idle; back to the screensaver (no CEC)")
+        except (OSError, ValueError, TypeError):
             pass
 
-    def _persist(self):
+    def _persist(self, extra=None):
         try:
             tmp = self.persist_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"state": self.state, "t": time.time()}))
+            tmp.write_text(json.dumps({"state": self.state, "t": time.time(), **(extra or {})}))
             tmp.replace(self.persist_file)
         except OSError:
             pass
+
+    def prepare_restart(self):
+        """An update is about to restart Lantern while it's idle and awake (sleep off).
+        Remember to come back in the screensaver, with the idle clock and whether a
+        person had confirmed this wake, so nothing after the restart looks like a
+        fresh, unconfirmed wake (no safety-net sleep, no CEC)."""
+        with self.lock:
+            self._persist({"resume": True, "confirmed": self.confirmed,
+                           "idle": time.time() - self.last_input})
 
     # ------------------------------------------------------------ settings
     def _minutes(self, key):
@@ -533,8 +550,19 @@ class Power:
                 self.last_tv_poll = now
                 threading.Thread(target=self._poll_tv, daemon=True).start()
 
-        if (self.state == "asleep" or self.dormant) and self.maybe_update:
-            self.maybe_update()
+        if not self.maybe_update:
+            return
+        if self.state == "asleep" or self.dormant:
+            self.maybe_update("asleep")
+        elif self.idle_update_ok(now):
+            self.maybe_update("idle")
+
+    def idle_update_ok(self, now=None):
+        """Sleep off: nobody has touched Lantern for IDLE_UPDATE_S, and it shows the
+        launcher or the screensaver (never a game, classic Moonlight or another screen)."""
+        now = time.time() if now is None else now
+        return (not self._minutes("sleep_after") and self.state in ("awake", "screensaver")
+                and self.mode == "launcher" and now - self.last_input >= IDLE_UPDATE_S)
 
     def _tv_shows_lantern(self):
         """The TV itself (not a soundbar) reports Lantern as the active input."""

@@ -7,6 +7,10 @@ LOG_DIR=/run/lantern
 LOG="$LOG_DIR/update.log"
 HISTORY=/var/log/lantern-update.log
 PREV=/opt/lantern.prev
+RELEASE=/opt/lantern/lib/lantern_release.py
+CHANNEL_FILE=/etc/lantern/channel
+ML_DIR=/var/lib/lantern/moonlight
+ML_LIST=/etc/apt/sources.list.d/moonlight-game-streaming-moonlight-qt.list
 
 snapshot() {
   # Everything an update replaces, so a bad version can be undone.
@@ -69,23 +73,29 @@ do_update() {
     # Testing only: install from a local folder. sudo's env_reset strips this
     # variable, so it only works from a real root shell, never through
     # Lantern's sudoers rule.
-    SRC="$LANTERN_UPDATE_SRC"; SHA="local"
+    SRC="$LANTERN_UPDATE_SRC"; SHA="" REF="local"
     echo "STEP Installing from $SRC (test)"
   else
     echo "STEP Checking for the latest version"
-    FAIL_MSG="Couldn't reach GitHub. Check the internet connection."
-    SHA="$(curl -fsSL --max-time 15 -H 'Accept: application/vnd.github.sha' \
-             "https://api.github.com/repos/$REPO/commits/main" 2>/dev/null || true)"
-    if ! [[ "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
-      SHA="$(git ls-remote "https://github.com/$REPO.git" refs/heads/main 2>/dev/null | cut -f1 || true)"
-  fi
-  [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || SHA=main
-  echo "INFO commit $SHA"
+    # The channel decides what "latest" means: the newest release (stable,
+    # the default) or a branch's newest commit (see lantern_release.py).
+    CHANNEL=stable REF="" SHA="" VER="" ERR=""
+    while IFS='=' read -r k v; do
+      case "$k" in
+        CHANNEL) CHANNEL="$v" ;; REF) REF="$v" ;; COMMIT) SHA="$v" ;;
+        VERSION) VER="$v" ;; ERROR) ERR="$v" ;;
+      esac
+    done < <(python3 -I "$RELEASE" resolve 2>/dev/null)
+    FAIL_MSG="$ERR"
+    [ -n "$FAIL_MSG" ] || FAIL_MSG="Couldn't reach GitHub. Check the internet connection."
+    [[ "$REF" =~ ^[A-Za-z0-9._-]+$ ]]
+    [[ -z "$SHA" || "$SHA" =~ ^[0-9a-f]{40}$ ]]
+    echo "INFO channel $CHANNEL, version ${VER:-?}, ${SHA:+commit $SHA}${SHA:-tag $REF}"
   TMP="$(mktemp -d)"
   trap 'rm -rf "$TMP"' EXIT
   echo "STEP Downloading"
   FAIL_MSG="Download failed."
-  curl -fsSL --max-time 120 "https://github.com/$REPO/archive/$SHA.tar.gz" | tar -xz -C "$TMP"
+  curl -fsSL --max-time 120 "https://github.com/$REPO/archive/$REF.tar.gz" | tar -xz -C "$TMP"
   SRC="$(find "$TMP" -mindepth 1 -maxdepth 1 -type d | head -n1)"
   fi
   [ -f "$SRC/install.sh" ]
@@ -108,7 +118,7 @@ do_update() {
   fi
   if [ -n "$REASON" ]; then
     echo "INFO rolling back: $REASON"
-    logger -t lantern-update "update to ${SHA:0:7} failed ($REASON); rolling back"
+    logger -t lantern-update "update to ${SHA:0:7}${SHA:-$REF} failed ($REASON); rolling back"
     if rollback "$SESSION_WAS_ACTIVE"; then
       echo "FAIL The new version didn't work ($REASON), so Lantern went back to the version you had."
     else
@@ -116,7 +126,67 @@ do_update() {
     fi
     return 1
   fi
-  echo "DONE $SHA"
+  echo "DONE ${SHA:-$REF}"
+}
+
+moonlight_user_mode() {
+  # What Lantern's screen shows (launcher / stream / ...), from its user's state.
+  local user home
+  user="$(sed -n 's/^User=//p' /etc/systemd/system/lantern-api.service | head -n1)"
+  home="$(getent passwd "$user" | cut -d: -f6)"
+  cat "$home/.local/state/lantern/mode" 2>/dev/null || echo off
+}
+
+moonlight_pkg() {
+  # Moonlight updates from its own package source only, with the version it
+  # replaces kept so a bad one can be undone (lantern-api decides when).
+  local cur deb
+  export DEBIAN_FRONTEND=noninteractive
+  case "${1:-}" in
+    check)
+      [ -f "$ML_LIST" ] || { echo "ERROR=Moonlight's package source isn't set up"; return 1; }
+      apt-get update -qq -o Dir::Etc::sourcelist="$ML_LIST" -o Dir::Etc::sourceparts=- \
+        -o APT::Get::List-Cleanup=0 -o DPkg::Lock::Timeout=120 >/dev/null 2>&1 \
+        || { echo "ERROR=Couldn't reach Moonlight's package source"; return 1; }
+      ;;
+    install)
+      [[ "${2:-}" =~ ^[0-9][A-Za-z0-9.+~:-]*$ ]] || { echo "ERROR=not a version"; return 2; }
+      case "$(moonlight_user_mode)" in stream | moonlight) echo "ERROR=a game is running"; return 1 ;; esac
+      apt-cache madison moonlight-qt | awk -F'|' '{gsub(/ /, "", $2); print $2}' | grep -qxF "$2" \
+        || { echo "ERROR=version $2 isn't offered"; return 1; }
+      cur="$(dpkg-query -W -f='${Version}' moonlight-qt 2>/dev/null)"
+      [ -n "$cur" ] || { echo "ERROR=Moonlight isn't installed"; return 1; }
+      mkdir -p "$ML_DIR"
+      rm -f "$ML_DIR"/*.deb
+      # Keep the installed version's package: from the source, else apt's cache.
+      if ! (cd "$ML_DIR" && apt-get download -q "moonlight-qt=$cur" >/dev/null 2>&1); then
+        cp /var/cache/apt/archives/moonlight-qt_"${cur/:/%3a}"_*.deb "$ML_DIR"/ 2>/dev/null \
+          || { echo "ERROR=couldn't keep a copy of Moonlight $cur, so it wasn't updated"; return 1; }
+      fi
+      echo "$cur" >"$ML_DIR/previous.version"
+      apt-get install -y -q -o DPkg::Lock::Timeout=300 --allow-downgrades --no-install-recommends \
+        "moonlight-qt=$2" >/dev/null 2>&1 || { echo "ERROR=apt couldn't install Moonlight $2"; return 1; }
+      ;;
+    rollback)
+      deb="$(ls "$ML_DIR"/*.deb 2>/dev/null | head -n1)"
+      [ -n "$deb" ] || { echo "ERROR=no earlier Moonlight version was kept"; return 1; }
+      case "$(moonlight_user_mode)" in stream | moonlight) echo "ERROR=a game is running"; return 1 ;; esac
+      apt-get install -y -q -o DPkg::Lock::Timeout=300 --allow-downgrades "$deb" >/dev/null 2>&1 \
+        || { echo "ERROR=apt couldn't put back Moonlight $(cat "$ML_DIR/previous.version" 2>/dev/null)"; return 1; }
+      # Held: no automatic or manual apt upgrade brings the bad version back
+      # until Lantern's "try again" (moonlight unhold).
+      apt-mark hold moonlight-qt >/dev/null
+      ;;
+    unhold)
+      apt-mark unhold moonlight-qt >/dev/null
+      ;;
+    status) ;;
+    *) echo "usage: lantern-priv moonlight check|install VERSION|rollback|unhold|status" >&2; return 2 ;;
+  esac
+  echo "INSTALLED=$(dpkg-query -W -f='${Version}' moonlight-qt 2>/dev/null)"
+  echo "CANDIDATE=$(apt-cache policy moonlight-qt 2>/dev/null | sed -n 's/^ *Candidate: //p' | head -n1)"
+  echo "HELD=$(apt-mark showhold moonlight-qt 2>/dev/null | grep -qx moonlight-qt && echo 1 || echo 0)"
+  echo "SAVED=$(cat "$ML_DIR/previous.version" 2>/dev/null)"
 }
 
 case "${1:-}" in
@@ -223,8 +293,26 @@ case "${1:-}" in
       /usr/local/lib/lantern/lantern-priv update --now
     echo "Update started. Progress: $LOG"
     ;;
+  channel)
+    # Which versions this Pi follows: stable (releases, the default) or a branch.
+    if [ -z "${2:-}" ]; then
+      cat "$CHANNEL_FILE" 2>/dev/null || echo stable
+      exit 0
+    fi
+    python3 -I "$RELEASE" valid "$2" || { echo "Not a channel: use stable, main or a branch name." >&2; exit 2; }
+    if [ "$2" = stable ]; then
+      rm -f "$CHANNEL_FILE"
+    else
+      mkdir -p "$(dirname "$CHANNEL_FILE")"
+      printf '%s\n' "$2" >"$CHANNEL_FILE.tmp" && chmod 644 "$CHANNEL_FILE.tmp" && mv -f "$CHANNEL_FILE.tmp" "$CHANNEL_FILE"
+    fi
+    echo "$2"
+    ;;
+  moonlight)
+    moonlight_pkg "${2:-}" "${3:-}"
+    ;;
   *)
-    echo "usage: lantern-priv desktop|launcher|shell|reboot|poweroff|update|hid-reprobe|wifi|bt-onboard|bt-active|bt-unblock" >&2
+    echo "usage: lantern-priv desktop|launcher|shell|reboot|poweroff|update|channel|moonlight|hid-reprobe|wifi|bt-onboard|bt-active|bt-unblock" >&2
     exit 2
     ;;
 esac

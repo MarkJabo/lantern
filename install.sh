@@ -388,6 +388,20 @@ install_lantern() {
   fi
   echo "Version $(cat "$SRC/VERSION")${COMMIT:+ (${COMMIT:0:7})}"
 
+  # Which versions updates follow (see lib/lantern_release.py). Only an explicit
+  # choice (get.sh --channel) changes it; no file means stable releases.
+  case "${LANTERN_CHANNEL:-}" in
+    "") ;;
+    stable) as_root rm -f /etc/lantern/channel ;;
+    *)
+      if python3 -I "$SRC/lib/lantern_release.py" valid "$LANTERN_CHANNEL"; then
+        as_root mkdir -p /etc/lantern
+        printf '%s\n' "$LANTERN_CHANNEL" | as_root tee /etc/lantern/channel >/dev/null
+        echo "Channel: $LANTERN_CHANNEL"
+      fi
+      ;;
+  esac
+
   local sudoers
   sudoers="$(mktemp)"
   echo "$USER_NAME ALL=(root) NOPASSWD: /usr/local/lib/lantern/lantern-priv" >"$sudoers"

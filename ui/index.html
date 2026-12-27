@@ -1042,6 +1042,7 @@ function connectEvents() {
   on("hosts", d => applyHosts(d.hosts));
   on("power", d => applyPower(d));
   on("update", d => { S.update = d; renderStatus(); });
+  on("toast", d => toast(d.message, !!d.bad));
   // Genre lookups finished: reload the shelf, unless someone is moving through the genre rows.
   on("genres", d => {
     const address = S.hostKeys[d.host], host = S.hosts.find(h => h.address === address);
@@ -2391,6 +2392,7 @@ async function openPower() {
     ${d ? `<button class="row f" data-p="desktop"><span class="ico">${ICON.desk}</span><span class="grow"><div class="t">Switch to desktop</div><div class="s">The full Raspberry Pi desktop. Choose Return to Lantern there to come back.</div></span></button>` : ""}
     <button class="row f" data-p="shell"><span class="ico">${ICON.term}</span><span class="grow"><div class="t">Exit to terminal</div><div class="s">Type <b>lantern</b> to come back</div></span></button>
     <button class="row f" id="pw-update"><span class="ico">${ICON.down}</span><span class="grow"><div class="t">Update Lantern</div><div class="s" id="pw-update-s">${cur} · checking for updates…</div></span><span id="pw-update-tag">${S.update.available ? '<span class="tag amber">Update available</span>' : ""}</span></button>
+    ${S.update.moonlight?.installed ? `<button class="row f" id="pw-moonlight"><span class="ico">${ICON.down}</span><span class="grow"><div class="t">Moonlight</div><div class="s">${esc(moonlightLine(S.update.moonlight))}</div></span>${S.update.moonlight.held ? '<span class="tag amber">Held</span>' : ""}</button>` : ""}
     <button class="row f" data-p="reboot"><span class="ico">${ICON.restart}</span><span class="grow"><div class="t">Restart</div></span></button>
     <button class="row f" data-p="poweroff"><span class="ico">${ICON.off}</span><span class="grow"><div class="t">Shut down (controller can't wake it)</div><div class="s">To turn it back on, unplug the Pi and plug it in again</div></span></button></div>`);
   const labels = { moonlight: "Opening classic Moonlight", desktop: "Switching to desktop", shell: "Going to the terminal", reboot: "Restarting", poweroff: "Shutting down" };
@@ -2400,12 +2402,13 @@ async function openPower() {
     session(b.dataset.p, labels[b.dataset.p]);
   });
   $("#pw-update").onclick = () => updateFlow();
+  const pm = $("#pw-moonlight"); if (pm) pm.onclick = () => moonlightFlow();
   const pv = $("#pw-volume"); if (pv) pv.onclick = () => volumeMute();
   $("#pw-timer").onclick = () => timerFlow();
   try {
     const u = await api("/api/update");
     const s = $("#pw-update-s"); if (!s) return;
-    const installed = `Lantern ${esc(u.version)}${u.commit ? ` (${esc(shortSha(u.commit))})` : ""}`;
+    const installed = `Lantern ${esc(u.version)}${u.commit ? ` (${esc(shortSha(u.commit))})` : ""}${u.channel && u.channel !== "stable" ? ` · following ${esc(u.channel)}` : ""}`;
     if (u.latest?.error && !u.latest.commit) { s.textContent = `${installed} · couldn't check (${u.latest.error})`; return; }
     if (u.available) {
       s.innerHTML = `${installed} → ${esc(u.latest.version || "")} (${esc(shortSha(u.latest.commit))})`;
@@ -2415,6 +2418,30 @@ async function openPower() {
 }
 $("#power-btn").onclick = openPower;
 function shortSha(c) { return c ? String(c).slice(0, 7) : ""; }
+function mlVer(v) { return String(v || "").replace(/^\d+:/, "").replace(/-[^-]*$/, ""); }
+function moonlightLine(m) {
+  const cur = `Version ${mlVer(m.installed)}`;
+  if (m.held) return `${cur} · held after a problem with a newer version`;
+  if (m.watching) return `${cur} · new; Lantern is watching the next games`;
+  if (m.candidate && !m.auto) return `${cur} · ${mlVer(m.candidate)} is available (automatic updates are off)`;
+  if (m.candidate && m.waiting_until) return `${cur} · ${mlVer(m.candidate)} goes in after ${new Date(m.waiting_until * 1000).toLocaleDateString([], { month: "short", day: "numeric" })}`;
+  if (m.error) return `${cur} · couldn't check (${m.error})`;
+  return `${cur} · up to date`;
+}
+function moonlightFlow() {
+  const m = S.update.moonlight || {};
+  openModal(`<h1>Moonlight</h1><p class="lede">${esc(moonlightLine(m))}.</p>
+    <p class="note">${m.note ? esc(m.note) + ". " : ""}New versions go in a week after they come out, while nobody is using Lantern. If games then fail on a new version twice in a row, Lantern puts the earlier one back and holds it there. Settings → Updates turns this off.</p>
+    <div class="actions">${m.held ? '<button class="btn f" id="ml-allow">Let Moonlight update again</button>' : ""}<button class="btn f" id="ml-check">Check now</button><button class="btn f" id="ml-x">Close</button></div>`);
+  $("#ml-x").onclick = closeModal;
+  const go = async action => {
+    try { const r = await api("/api/moonlight-update", { action }); S.update.moonlight = r; toast(moonlightLine(r)); }
+    catch (e) { toast(e.message, true); }
+    closeModal();
+  };
+  $("#ml-check").onclick = () => go("check");
+  const a = $("#ml-allow"); if (a) a.onclick = () => go("allow");
+}
 
 function timerFlow() {
   const left = timerLeft();

@@ -154,10 +154,25 @@ PY
       # only processes inside the session may change Moonlight's scheduling.
       python3 "$HERE/lantern_rt.py" $$ >>"$STATE/moonlight.log" 2>&1 &
       rt=$!
+      log_from=$(($(stat -c %s "$STATE/moonlight.log" 2>/dev/null || echo 0) + 1))
+      t0=$(date +%s)
       env -u WAYLAND_DISPLAY -u DISPLAY MATCH_DISPLAY_MODE_TO_VIDEO=1 SDL_JOYSTICK_HIDAPI_XBOX=0 \
         QT_QUICK_CONTROLS_CONF="$HERE/moonlight-controls.conf" QT_QUICK_CONTROLS_MATERIAL_ACCENT="#F5B75C" \
         "${argv[@]}" >>"$STATE/moonlight.log" 2>&1
-      log "moonlight exited ($?)"
+      rc=$?
+      log "moonlight exited ($rc)"
+      # How the game ended, for checking a new Moonlight version
+      # (lantern_mlupdate.py): exit code, and whether any picture arrived.
+      # Only games: classic Moonlight (kind moonlight) shows no picture by design.
+      [ "$kind" = stream ] && {
+      video=false
+      tail -c "+$log_from" "$STATE/moonlight.log" 2>/dev/null | grep -q "Received first video packet" && video=true
+      printf '{"t0": %s, "t1": %s, "rc": %s, "video": %s, "moonlight": "%s"}\n' "$t0" "$(date +%s)" "$rc" "$video" \
+        "$(dpkg-query -W -f='${Version}' moonlight-qt 2>/dev/null | tr -cd 'A-Za-z0-9.+~:-')" >>"$STATE/streams.jsonl"
+      if [ "$(wc -l <"$STATE/streams.jsonl")" -gt 200 ]; then
+        tail -n 100 "$STATE/streams.jsonl" >"$STATE/streams.jsonl.tmp" && mv -f "$STATE/streams.jsonl.tmp" "$STATE/streams.jsonl"
+      fi
+      }
       { kill "$rt"; wait "$rt"; } 2>/dev/null
       # Dolby Digital games take the HDMI card from PipeWire (lantern-surround);
       # if that run died before giving it back, give it back now.

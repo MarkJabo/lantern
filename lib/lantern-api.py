@@ -47,7 +47,9 @@ import lantern_hci  # noqa: E402
 import lantern_input  # noqa: E402
 import lantern_power  # noqa: E402
 import lantern_library  # noqa: E402
+import lantern_mlupdate  # noqa: E402
 import lantern_radio  # noqa: E402
+import lantern_release  # noqa: E402
 import lantern_speakers  # noqa: E402
 import lantern_volume  # noqa: E402
 
@@ -189,7 +191,10 @@ SETTINGS_SCHEMA = [
      "options": ["wood", "glass", "synth"], "default": "wood",
      "hint": "Warm wood: soft mallet taps. Soft glass: small, clear chimes. Muted synth: round, low-key tones. Listen to all of them under More → UI sounds."},
     {"group": "Updates", "key": "auto_update", "label": "Automatic updates", "type": "bool", "default": True,
-     "hint": "Installs Lantern updates while it's asleep. Never while you're using it."},
+     "hint": "Installs new Lantern releases while it's asleep, or after 2 hours untouched when sleep is off. Never during a game."},
+    {"group": "Updates", "key": "moonlight_auto_update", "label": "Update Moonlight automatically", "type": "bool",
+     "default": True,
+     "hint": "A new Moonlight version goes in a week after it comes out, at the same quiet times. If games then fail on it, Lantern goes back to the version you had."},
 ]
 
 
@@ -1095,31 +1100,11 @@ def latest_version(force=False):
     if not force and _latest["data"] and time.time() - _latest["at"] < 600:
         return _latest["data"]
     if MOCK:
-        data = {"version": "0.2.1", "commit": "f00dfacecafe0000000000000000000000000000", "error": None}
+        data = {"channel": "stable", "ref": "v0.9.0", "version": "0.9.0",
+                "commit": "f00dfacecafe0000000000000000000000000000", "error": None}
     else:
-        data = {"version": None, "commit": None, "error": None}
-        try:
-            req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/commits/main",
-                                         headers={"Accept": "application/vnd.github.sha",
-                                                  "User-Agent": "lantern-updater"})
-            with urllib.request.urlopen(req, timeout=6) as r:
-                sha = r.read(100).decode().strip()
-            if re.fullmatch(r"[0-9a-f]{40}", sha):
-                data["commit"] = sha
-        except Exception as e:
-            code, out = run(["git", "ls-remote", f"https://github.com/{REPO}.git", "refs/heads/main"], timeout=8)
-            m = re.match(r"([0-9a-f]{40})", out)
-            if m:
-                data["commit"] = m.group(1)
-            else:
-                data["error"] = f"Couldn't reach GitHub ({e.__class__.__name__})"
-        if data["commit"]:
-            try:
-                with urllib.request.urlopen(
-                        f"https://raw.githubusercontent.com/{REPO}/{data['commit']}/VERSION", timeout=6) as r:
-                    data["version"] = r.read(64).decode().strip()
-            except Exception:
-                pass
+        # The channel decides: the newest release (stable) or a branch's newest commit.
+        data = lantern_release.resolve()
     _latest.update(at=time.time(), data=data)
     return data
 
@@ -1234,7 +1219,7 @@ UPDATE = {"available": False, "latest": None, "checked": 0}
 def check_updates(force=False):
     ver, commit = installed_version()
     latest = latest_version(force=force)
-    avail = bool(latest.get("commit") and latest["commit"] != commit)
+    avail = lantern_release.update_available(ver, commit, latest)
     changed = avail != UPDATE["available"] or (latest.get("commit") != (UPDATE["latest"] or {}).get("commit"))
     UPDATE.update(available=avail, latest=latest, checked=time.time())
     if changed:
@@ -1246,7 +1231,8 @@ def update_summary():
     ver, commit = installed_version()
     latest = UPDATE["latest"] or {}
     return {"available": UPDATE["available"], "version": ver, "commit": commit[:7],
-            "latest_version": latest.get("version"), "latest_commit": (latest.get("commit") or "")[:7]}
+            "latest_version": latest.get("version"), "latest_commit": (latest.get("commit") or "")[:7],
+            "channel": lantern_release.read_channel(), "moonlight": MLUPDATE.status()}
 
 
 def update_check_loop():
@@ -1256,12 +1242,23 @@ def update_check_loop():
             check_updates(force=True)
         except Exception as e:
             log(f"update check: {e!r}")
+        try:
+            if not MOCK:
+                MLUPDATE.check()  # weekly; it keeps its own time
+        except Exception as e:
+            log(f"moonlight update check: {e!r}")
         time.sleep(6 * 3600)
 
 
-def maybe_auto_update():
-    """Called by the power manager while asleep. Installs a pending update once."""
+def maybe_auto_update(why="asleep"):
+    """Called by the power manager when nobody is using Lantern: asleep, or
+    (with sleep off) untouched for a long time. Installs a pending update once."""
+    if MLUPDATE.busy:
+        return
     if not UPDATE["available"] or not load_settings().get("auto_update", True):
+        if not MOCK and MLUPDATE.due():
+            threading.Thread(target=MLUPDATE.maybe_install, args=(selected_host_online,),
+                             daemon=True, name="moonlight-update").start()
         return
     sha = (UPDATE["latest"] or {}).get("commit")
     tried = read_json(UPDATE_TRIED_FILE, {})
@@ -1270,8 +1267,67 @@ def maybe_auto_update():
     if update_state()["state"] == "running":
         return
     write_json(UPDATE_TRIED_FILE, {"commit": sha, "t": time.time()})
-    log(f"automatic update to {sha[:7]} (Lantern is asleep)")
+    log(f"automatic update to {(UPDATE['latest'] or {}).get('version') or ''} {sha[:7]} "
+        f"({'Lantern is asleep' if why == 'asleep' else 'untouched for a long time, sleep is off'})")
+    if why == "idle":
+        POWER.prepare_restart()  # come back to the screensaver, not an awake launcher
     start_update()
+
+
+# ---------------------------------------------------------------- Moonlight updates
+
+def moonlight_priv(args):
+    """lantern-priv moonlight ...: KEY=value lines as a dict (ERROR on failure)."""
+    code, out = run(["sudo", "-n", PRIV, "moonlight", *args], timeout=900)
+    r = {}
+    for line in out.splitlines():
+        k, sep, v = line.partition("=")
+        if sep and k.isupper():
+            r[k] = v.strip()
+    if code != 0 and not r.get("ERROR"):
+        r["ERROR"] = (out.strip().splitlines() or ["lantern-priv failed"])[-1][:200]
+    return r
+
+
+def selected_host_online():
+    h = selected_host()
+    return bool(h and (STATUS.get(h["address"]) or {}).get("online"))
+
+
+def verify_moonlight(version):
+    """Right after installing a new Moonlight: does it still do what Lantern needs?"""
+    global _flag_cache
+    before = supported_flags()
+    code, out = run([MOONLIGHT, "--version"], timeout=20, env_extra=QT_HEADLESS)
+    upstream = version.split(":")[-1].split("-")[0]
+    if upstream not in out:
+        return False, f"--version said {out.strip().splitlines()[-1:] or ['nothing']}"
+    _flag_cache = None
+    after = supported_flags()
+    used = {f for s in SETTINGS_SCHEMA for f in (s.get("flag"), s.get("noflag")) if f}
+    missing = sorted((before & used) - after) if before else sorted({"--resolution", "--fps", "--bitrate"} - after)
+    if missing:
+        return False, f"stream no longer accepts {', '.join(missing)}"
+    h = selected_host()
+    if h:
+        code, out = run([MOONLIGHT, "list", h["address"]], timeout=45, env_extra=QT_HEADLESS)
+        if code != 0:
+            return False, f"list {h.get('name') or 'PC'} failed (exit {code})"
+    return True, ""
+
+
+MLUPDATE = lantern_mlupdate.MoonlightUpdater(STATE_DIR, moonlight_priv, verify_moonlight, load_settings, log=log)
+
+
+def after_stream():
+    """A game ended: judge it if Moonlight was just updated."""
+    try:
+        if MLUPDATE.stream_ended() == "rollback":
+            hub.publish("toast", {"message": MLUPDATE.status()["note"] or "Moonlight went back to the earlier version",
+                                  "bad": True})
+        hub.publish("update", update_summary())
+    except Exception as e:
+        log(f"moonlight update: {e!r}")
 
 
 # ---------------------------------------------------------------- running games
@@ -1730,7 +1786,13 @@ def end_stream():
 
 
 POWER.end_stream = end_stream
-POWER.on_mode = lambda mode: INPUT.set_paused(mode == "stream")
+def on_mode(mode):
+    INPUT.set_paused(mode == "stream")
+    if mode == "launcher":
+        threading.Thread(target=after_stream, daemon=True, name="after-stream").start()
+
+
+POWER.on_mode = on_mode
 POWER.wake_host = wake_selected_host
 POWER.maybe_update = maybe_auto_update
 
@@ -1939,11 +2001,14 @@ class Handler(BaseHTTPRequestHandler):
                 if st.get("login_url"):
                     st["qr"] = qr_svg(st["login_url"])
                 return self.send_json(st)
+            if path == "/api/moonlight-update":
+                return self.send_json(MLUPDATE.status())
             if path == "/api/update":
                 ver, commit = installed_version()
                 check_updates(force=qs.get("refresh", ["0"])[0] == "1")
                 return self.send_json({"version": ver, "commit": commit, "latest": UPDATE["latest"] or {},
-                                       "available": UPDATE["available"], **update_state()})
+                                       "available": UPDATE["available"], "channel": lantern_release.read_channel(),
+                                       "moonlight": MLUPDATE.status(), **update_state()})
             return self.serve_static(path)
         except Exception as e:  # keep the UI alive no matter what
             log(f"GET {path}: {e!r}")
@@ -1957,6 +2022,8 @@ class Handler(BaseHTTPRequestHandler):
                 hosts = {h["address"]: h for h in load_hosts()}
                 if b.get("address") not in hosts:
                     return self.send_json({"error": "Unknown host"}, 400)
+                if MLUPDATE.busy:
+                    return self.send_json({"error": "Moonlight is being updated. Try again in a minute."}, 409)
                 settings, chk = stream_settings(b["address"], b["app"])
                 if chk.get("capped_from"):
                     log(f"launch {b['app']}: {chk['capped_from']} fps capped to {chk['fps']} "
@@ -1991,6 +2058,7 @@ class Handler(BaseHTTPRequestHandler):
                 if dd_card is not None:
                     argv = ["python3", str(Path(__file__).resolve().parent / "lantern-surround"),
                             "--card", str(dd_card), "--", *argv]
+                MLUPDATE.note_launch((STATUS.get(b["address"]) or {}).get("online"))
                 hand_off("stream", argv)
                 try:
                     LIBRARY.record_play(host_key(b["address"]), str(b["app"]))
@@ -2200,6 +2268,18 @@ class Handler(BaseHTTPRequestHandler):
                 if not MOCK:
                     run(["tailscale", "logout"], timeout=10)
                 return self.send_json({"ok": True})
+            if path == "/api/moonlight-update":
+                act = b.get("action")
+                if act == "check":
+                    if not MOCK:
+                        MLUPDATE.check(force=True)
+                elif act == "allow":
+                    if not MOCK:
+                        MLUPDATE.allow_again()
+                else:
+                    return self.send_json({"error": "action: check or allow"}, 400)
+                hub.publish("update", update_summary())
+                return self.send_json(MLUPDATE.status())
             if path == "/api/update":
                 ok, msg = start_update()
                 return self.send_json({"ok": ok, "message": msg}, 200 if ok else 500)
