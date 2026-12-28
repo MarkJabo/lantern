@@ -1,0 +1,130 @@
+#!/usr/bin/python3 -I
+"""Hand a DualSense over from Bluetooth to USB when its cable goes in.
+
+Linux's DualSense driver refuses a second copy of a controller that is
+already connected over Bluetooth ("Failed to create dualsense"), while the
+controller itself moves its input to the cable. The result is a controller
+that does nothing until it is unplugged and plugged in again.
+
+Run by udev (as root, through systemd-run) for every USB DualSense HID
+device. If the driver took it, there is nothing to do. If not, read the
+controller's address over USB, drop the Bluetooth link with that address,
+and attach the USB side again so the driver takes it.
+
+    lantern-ds-usb-handoff 0003:054C:0CE6.0021
+"""
+import ctypes
+import fcntl
+import glob
+import os
+import subprocess
+import sys
+import syslog
+import time
+
+SONY = "054C"
+PADS = ("0CE6", "0DF2")  # DualSense, DualSense Edge
+
+
+def log(msg):
+    syslog.syslog(syslog.LOG_INFO, "lantern-ds-handoff: " + msg)
+
+
+def driver_of(path):
+    link = os.path.join(path, "driver")
+    return os.path.basename(os.path.realpath(link)) if os.path.exists(link) else None
+
+
+def bt_pads():
+    """{MAC: hid path} for DualSense controllers on Bluetooth with the driver bound."""
+    pads = {}
+    for pid in PADS:
+        for hid in glob.glob(f"/sys/bus/hid/devices/0005:{SONY}:{pid}.*"):
+            if driver_of(hid) != "playstation":
+                continue
+            for uniq in glob.glob(os.path.join(hid, "input", "input*", "uniq")):
+                try:
+                    mac = open(uniq).read().strip().upper()
+                except OSError:
+                    continue
+                if mac:
+                    pads[mac] = hid
+                    break
+    return pads
+
+
+class CtrlTransfer(ctypes.Structure):
+    _fields_ = [("bRequestType", ctypes.c_uint8), ("bRequest", ctypes.c_uint8),
+                ("wValue", ctypes.c_uint16), ("wIndex", ctypes.c_uint16),
+                ("wLength", ctypes.c_uint16), ("timeout", ctypes.c_uint32),
+                ("data", ctypes.c_void_p)]
+
+
+def usb_mac(usbdev, ifnum):
+    """Pairing info (feature report 0x09) over usbfs. The interface must be free."""
+    bus = int(open(os.path.join(usbdev, "busnum")).read())
+    dev = int(open(os.path.join(usbdev, "devnum")).read())
+    buf = ctypes.create_string_buffer(20)
+    ct = CtrlTransfer(0xA1, 0x01, 0x0309, ifnum, 20, 1000,
+                      ctypes.cast(buf, ctypes.c_void_p))
+    req = (3 << 30) | (ctypes.sizeof(ct) << 16) | (ord("U") << 8) | 0  # USBDEVFS_CONTROL
+    fd = os.open(f"/dev/bus/usb/{bus:03d}/{dev:03d}", os.O_RDWR)
+    try:
+        n = fcntl.ioctl(fd, req, ct)
+    finally:
+        os.close(fd)
+    raw = buf.raw
+    if n < 7 or raw[0] != 0x09:
+        raise OSError(f"unexpected pairing report ({n} bytes)")
+    return ":".join(f"{b:02X}" for b in reversed(raw[1:7]))
+
+
+def write(path, text):
+    with open(path, "w") as f:
+        f.write(text)
+
+
+def main(name):
+    hid = f"/sys/bus/hid/devices/{name}"
+    time.sleep(1.5)  # let the driver try first
+    if not os.path.exists(hid) or driver_of(hid) == "playstation":
+        return 0
+    pads = bt_pads()
+    if not pads:
+        return 0
+    intf = os.path.dirname(os.path.realpath(hid))  # .../3-1/3-1:1.3
+    usbdev = os.path.dirname(intf)
+    ifname = os.path.basename(intf)
+    ifnum = int(open(os.path.join(intf, "bInterfaceNumber")).read(), 16)
+
+    write("/sys/bus/usb/drivers/usbhid/unbind", ifname)
+    try:
+        try:
+            mac = usb_mac(usbdev, ifnum)
+        except OSError as e:
+            # Without the address, only a lone Bluetooth DualSense is safe to drop.
+            if len(pads) != 1:
+                log(f"{ifname}: couldn't read the controller's address ({e}); leaving Bluetooth alone")
+                return 1
+            mac = next(iter(pads))
+            log(f"{ifname}: couldn't read the controller's address ({e}); the only Bluetooth DualSense is {mac}")
+        if mac not in pads:
+            log(f"{ifname}: USB DualSense {mac} isn't the one on Bluetooth; nothing to hand over")
+            return 0
+        log(f"{mac}: cable plugged in; moving it from Bluetooth to USB")
+        subprocess.run(["bluetoothctl", "disconnect", mac], capture_output=True, timeout=10)
+        for _ in range(50):
+            if not os.path.exists(pads[mac]):
+                break
+            time.sleep(0.1)
+        else:
+            log(f"{mac}: Bluetooth link still up after 5 s; trying USB anyway")
+    finally:
+        write("/sys/bus/usb/drivers/usbhid/bind", ifname)
+    return 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    sys.exit(main(sys.argv[1]))
