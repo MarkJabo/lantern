@@ -287,6 +287,9 @@ def set_profile(address, app, values):
         ok, v = clean_setting(schema[k], v)
         if ok:
             clean[k] = v
+    v = (values or {}).get(lantern_fork.PROFILE_KEY)
+    if v is not None and lantern_fork.clean(CONF_DIR, v)[0]:
+        clean[lantern_fork.PROFILE_KEY] = v
     allp = read_json(PROFILES_FILE, {})
     host = allp.setdefault(_profile_host_key(address), {})
     if clean:
@@ -1988,7 +1991,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(data)
                 return None
             if path == "/api/profiles":
-                return self.send_json({"profiles": get_profiles(qs.get("address", [""])[0])})
+                return self.send_json({"profiles": get_profiles(qs.get("address", [""])[0]),
+                                       "fork": lantern_fork.binary(CONF_DIR) is not None})
             if path == "/api/apps":
                 address = qs.get("address", [""])[0]
                 try:
@@ -2085,7 +2089,7 @@ class Handler(BaseHTTPRequestHandler):
                     f"the PC sends {plan['audio']}, the TV gets {'Dolby Digital 5.1' if dd_card is not None else 'PCM'}")
                 if not running or running["name"] != b["app"]:
                     prelaunch(b["address"], b["app"], settings)
-                binary = lantern_fork.stream_binary(CONF_DIR, str(b["app"]), MOONLIGHT)
+                binary = lantern_fork.stream_binary(CONF_DIR, settings, MOONLIGHT)
                 if binary != MOONLIGHT:
                     log(f"launch {b['app']}: Moonlight build {binary}")
                 argv = [binary, "stream", *stream_flags(settings), b["address"], b["app"]]
