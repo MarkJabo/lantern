@@ -1411,7 +1411,7 @@ async function loadProfiles(address) {
     S.profiles[address] = r.profiles || {};
     S.fork = !!r.fork;
   }
-  catch { S.profiles[address] = {}; }
+  catch { S.profiles[address] = S.profiles[address] || {}; }
   if (S.page === "play" && !topLayer() && Object.keys(S.profiles[address]).length) {
     $$(".tile[data-app]").forEach(t => {
       if (S.profiles[address][t.dataset.app] && !$(".badge", t)) t.querySelector(".name").insertAdjacentHTML("beforebegin", '<span class="badge">Custom</span>');
@@ -1567,9 +1567,12 @@ function decodeWarnings(s) {
   if (s.hdr && s.codec === "H.264") w.push("HDR needs HEVC. Set Video codec to HEVC in Settings.");
   return w;
 }
-function openProfileFor(tile) {
+async function openProfileFor(tile) {
   const host = S.hosts.find(h => h.address === S.activeHost) || S.hosts[0];
   if (!host) return;
+  // Read what's saved now: closing this screen saves it back, so a copy from
+  // page load could undo a change made since.
+  await loadProfiles(host.address);
   profileCtx = { host, app: tile.dataset.app, values: Object.assign({}, (S.profiles[host.address] || {})[tile.dataset.app] || {}) };
   openModal(`<h1>${esc(profileCtx.app)}</h1><p class="lede">Settings for this game only. Anything set to Default follows your main settings.</p>
     <div class="list" style="margin-top:1.6rem" id="prof-rows">${profileRows().map(r =>
