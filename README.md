@@ -81,7 +81,7 @@ Games that use a PS5 controller's haptics and speaker on PC (instead of plain ru
 - **PC:** [Vibepollo](https://github.com/Nonary/Vibepollo) 2.24.34 or newer, with its optional *DualSense USB audio and haptics* component. Vibepollo checks for it only when it starts, so restart it after installing.
 - **Per game:** in **Game settings**, set **Moonlight build** to **Haptics test**. Every game starts on **Standard**, the normal Moonlight. The row only appears when the haptics build is installed.
 
-Bluetooth plays the haptics at 3 kHz in 8 bits, the controller's own Bluetooth format, with the speaker in the same reports. USB plays them through the controller's 4-channel sound card. Plugging in the cable mid-game moves the controller to USB in about 5 seconds, and unplugging moves it back.
+Bluetooth plays the haptics at 3 kHz in 8 bits, the controller's own Bluetooth format, with the speaker in the same reports. USB plays them through the controller's 4-channel sound card. Plugging in the cable mid-game moves the controller to USB in about 5 seconds, and unplugging moves it back. Haptics play at the strength the game sends; Vibepollo's *DualSense haptics strength* (default 1) makes them stronger.
 
 Known limits, on the PC's side ([Vibepollo#923](https://github.com/Nonary/Vibepollo/issues/923)): about 6% of the speaker audio is lost before it reaches the Pi (Lantern fills the gaps, so it can sound a little crackly), and haptics arrive in bursts about every 170 ms, which adds delay. With the component installed, games on **Standard** that use haptics on PC get no vibration at all, because they send haptics instead of rumble. Use Haptics test for those games, or set the game's own *DualSense waveform haptics* option in Vibepollo to off.
 
