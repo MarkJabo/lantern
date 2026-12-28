@@ -47,6 +47,7 @@ import lantern_hci  # noqa: E402
 import lantern_input  # noqa: E402
 import lantern_power  # noqa: E402
 import lantern_library  # noqa: E402
+import lantern_fork  # noqa: E402
 import lantern_mlupdate  # noqa: E402
 import lantern_radio  # noqa: E402
 import lantern_release  # noqa: E402
@@ -1817,6 +1818,7 @@ def bt_policy():
 def end_stream():
     """Stop Moonlight. The game keeps running on the PC unless "quit app on host" is on."""
     run(["pkill", "-TERM", "-x", "moonlight-qt"], timeout=3)
+    run(["pkill", "-TERM", "-x", lantern_fork.FORK_NAME], timeout=3)
 
 
 POWER.end_stream = end_stream
@@ -2083,7 +2085,10 @@ class Handler(BaseHTTPRequestHandler):
                     f"the PC sends {plan['audio']}, the TV gets {'Dolby Digital 5.1' if dd_card is not None else 'PCM'}")
                 if not running or running["name"] != b["app"]:
                     prelaunch(b["address"], b["app"], settings)
-                argv = [MOONLIGHT, "stream", *stream_flags(settings), b["address"], b["app"]]
+                binary = lantern_fork.stream_binary(CONF_DIR, str(b["app"]), MOONLIGHT)
+                if binary != MOONLIGHT:
+                    log(f"launch {b['app']}: Moonlight build {binary}")
+                argv = [binary, "stream", *stream_flags(settings), b["address"], b["app"]]
                 if settings["audio"] == "7.1-surround":
                     # SDL labels 7.1's side speakers "front left/right of center" on
                     # its PulseAudio output (they'd play in front); its PipeWire

@@ -166,9 +166,12 @@ PY
       # Only games: classic Moonlight (kind moonlight) shows no picture by design.
       [ "$kind" = stream ] && {
       video=false
+      # Another Moonlight build (lantern_fork.py): not stock Moonlight's record.
+      mlv="$(dpkg-query -W -f='${Version}' moonlight-qt 2>/dev/null | tr -cd 'A-Za-z0-9.+~:-')"
+      case " ${argv[*]} " in *" moonlight-qt "*) ;; *) mlv="other" ;; esac
       tail -c "+$log_from" "$STATE/moonlight.log" 2>/dev/null | grep -q "Received first video packet" && video=true
       printf '{"t0": %s, "t1": %s, "rc": %s, "video": %s, "moonlight": "%s"}\n' "$t0" "$(date +%s)" "$rc" "$video" \
-        "$(dpkg-query -W -f='${Version}' moonlight-qt 2>/dev/null | tr -cd 'A-Za-z0-9.+~:-')" >>"$STATE/streams.jsonl"
+        "$mlv" >>"$STATE/streams.jsonl"
       if [ "$(wc -l <"$STATE/streams.jsonl")" -gt 200 ]; then
         tail -n 100 "$STATE/streams.jsonl" >"$STATE/streams.jsonl.tmp" && mv -f "$STATE/streams.jsonl.tmp" "$STATE/streams.jsonl"
       fi
