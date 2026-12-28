@@ -1,0 +1,10 @@
+{
+  "version": "6.2.0-daily.212-lantern1",
+  "url": "https://github.com/MarkJabo/lantern/releases/download/haptics-6.2.0-daily.212-lantern1/moonlight-haptics-6.2.0-daily.212-lantern1-arm64-trixie.tar.gz",
+  "sha256": "a6c9042d9b1bdd3a97dd93ead6e96d720579d1841167a7662676ec78d03e0d65",
+  "codename": "trixie",
+  "packages": ["libasound2t64", "libasyncns0", "libdecor-0-0", "libflac14", "libgbm1", "libmpg123-0t64",
+               "libpulse0", "libsamplerate0", "libsdl2-2.0-0", "libsdl2-ttf-2.0-0", "libsndfile1",
+               "libva-wayland2", "libwayland-cursor0", "libwayland-egl1", "libxcursor1", "libxi6",
+               "libxrandr2", "libxss1"]
+}

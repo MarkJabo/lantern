@@ -16,7 +16,9 @@ Run it as your normal user, not with sudo. The only thing it asks for is your pa
 
 If something fails, it shows the relevant lines from `/var/log/lantern-install.log` and the command to run again. Running it again picks up where it stopped.
 
-Options: `--no-tailscale`, `--no-xpadneo`, `--no-autostart`, `--no-reboot` (with the one-liner: `... | bash -s -- --no-tailscale`).
+On Raspberry Pi OS trixie it also asks, first, whether to add [DualSense wave haptics](#dualsense-wave-haptics) (default no).
+
+Options: `--no-tailscale`, `--no-xpadneo`, `--no-autostart`, `--no-reboot`, `--haptics` / `--no-haptics` (answers the haptics question) (with the one-liner: `... | bash -s -- --no-tailscale`).
 
 On the gaming PC: install [Sunshine](https://app.lizardbyte.dev/Sunshine). For remote play, install Tailscale there too, using the same account.
 
@@ -70,6 +72,18 @@ New installs start with 1440p at 120 fps, 150 Mbps, HEVC with HDR, V-Sync and fr
 ## Per-game settings
 
 On a game, press Y / Triangle and choose **Game settings** to set resolution, frame rate, bitrate, HDR, V-Sync and frame pacing for that game only. Anything left on *Default* follows your main settings. Games with their own settings get a small badge. Lantern warns you when a choice is more than the Pi 5 can decode in hardware (for example 4K above 60 fps, or AV1). These settings are stored on the Pi in `~/.config/lantern/profiles.json`.
+
+## DualSense wave haptics
+
+Games that use a PS5 controller's haptics and speaker on PC (instead of plain rumble) can play them on the Pi too, over Bluetooth or a USB cable.
+
+- **Pi:** answer yes when the installer asks, or run `lantern haptics on` later (`off` removes it, `status` shows it). It adds a second Moonlight, Nonary's [moonlight-qt](https://github.com/Nonary/moonlight-qt) with Lantern's fixes, a few MB, in `/opt/moonlight-haptics`. Raspberry Pi OS trixie only.
+- **PC:** [Vibepollo](https://github.com/Nonary/Vibepollo) 2.24.34 or newer, with its optional *DualSense USB audio and haptics* component. Vibepollo checks for it only when it starts, so restart it after installing.
+- **Per game:** in **Game settings**, set **Moonlight build** to **Haptics test**. Every game starts on **Standard**, the normal Moonlight. The row only appears when the haptics build is installed.
+
+Bluetooth plays the haptics at 3 kHz in 8 bits, the controller's own Bluetooth format, with the speaker in the same reports. USB plays them through the controller's 4-channel sound card. Plugging in the cable mid-game moves the controller to USB in about 5 seconds, and unplugging moves it back.
+
+Known limits, on the PC's side ([Vibepollo#923](https://github.com/Nonary/Vibepollo/issues/923)): about 6% of the speaker audio is lost before it reaches the Pi (Lantern fills the gaps, so it can sound a little crackly), and haptics arrive in bursts about every 170 ms, which adds delay. With the component installed, games on **Standard** that use haptics on PC get no vibration at all, because they send haptics instead of rumble. Use Haptics test for those games, or set the game's own *DualSense waveform haptics* option in Vibepollo to off.
 
 ## Games on the home screen
 
@@ -162,7 +176,8 @@ Everything personal stays on the Pi: PCs, settings and per-game settings in `~/.
 - Black screen or no HEVC: set Video codec to H.264 in Settings, then check `~/.local/state/lantern/moonlight.log`
 - No sound: check that the TV is the audio output in classic Moonlight's settings (Settings → More)
 - No sound in games with **Dolby Digital 5.1**: set Sound to Stereo, and look for `lantern-surround` lines in `~/.local/state/lantern/moonlight.log`. The TV needs to list Dolby Digital 5.1 (the Speaker test shows what it lists).
-- Controller works on the home screen but not in games, on a Vibepollo PC (Steam may show a USB DualSense for a moment): if the host has its optional *DualSense USB audio and haptics* component installed, Vibepollo's DualSense emulation (automatic `vhf` and also `vhf_ds5`) goes through that component's USB device. When that device's audio endpoint doesn't appear in time, Vibepollo removes it and creates no controller at all (its log says *Composite DualSense did not enumerate both HID and a four-channel audio endpoint*). Its waveform haptics need a Moonlight client with waveform support, which stock Moonlight isn't, so Lantern gains nothing from it. Disable *USBip 3.X Emulated Host Controller* in the PC's Device Manager and set the gamepad type to *Vibepollo Virtual Gamepad (automatic)* (`gamepad = vhf`: a DualSense with adaptive triggers for PlayStation controllers, an Xbox Series pad for the rest). Check it's still disabled after updating Vibepollo.
+- Controller works on the home screen but not in games, on a Vibepollo PC (Steam may show a USB DualSense for a moment): if the host has its optional *DualSense USB audio and haptics* component installed, Vibepollo's DualSense emulation (automatic `vhf` and also `vhf_ds5`) goes through that component's USB device. When that device's audio endpoint doesn't appear in time, Vibepollo removes it and creates no controller at all (its log says *Composite DualSense did not enumerate both HID and a four-channel audio endpoint*). A cause seen in practice: an old DualSense speaker endpoint that Windows saved as disabled. Remove the old, non-present DualSense devices (`pnputil /enum-devices /disconnected`, then `pnputil /remove-device` for each `VID_054C&PID_0CE6` entry), and Windows creates a fresh endpoint the next time. If you don't want [wave haptics](#dualsense-wave-haptics), disable *USBip 3.X Emulated Host Controller* in the PC's Device Manager instead, and set the gamepad type to *Vibepollo Virtual Gamepad (automatic)* (`gamepad = vhf`). Either way, restart Vibepollo afterwards.
+- A DualSense connected over Bluetooth does nothing after you plug it in by USB: Linux refuses the USB copy of a controller that's still connected over Bluetooth, while the controller moves its input to the cable. The installer adds `/etc/udev/rules.d/71-lantern-dualsense-handoff.rules`, which drops the Bluetooth link and attaches the USB side (`journalctl -t lantern-ds-usb-handoff` shows it working).
 - DualSense adaptive triggers in games, on a Vibepollo PC. A setup known to work with stock Moonlight on the Pi:
   - Vibepollo 2.23.6.
   - Emulated gamepad type *Vibepollo Virtual Gamepad (automatic)*, which is `gamepad = vhf` in `sunshine.conf`. The two *Emulate a DS4* options don't matter in this mode.

@@ -34,6 +34,30 @@ case "${1:-}" in
     sed -n 's/^STEP /  ● /p; s/^FAIL /  ✕ /p; s/^DONE \(.\{1,7\}\).*/  ✓ Updated to \1/p; s/^INFO channel \(.*\)/  ● Channel \1/p' "$LOG"
     grep -q '^DONE' "$LOG"
     ;;
+  haptics)
+    # DualSense wave haptics: the haptics build of Moonlight, chosen per game
+    # (a game's settings: Moonlight build).
+    case "${2:-status}" in
+      on|off)
+        [ "$2" = on ] && echo "Adding DualSense haptics support (a few MB)…" || echo "Removing DualSense haptics support…"
+        out="$(sudo -n "$PRIV" haptics "$2")"; rc=$?
+        err="$(sed -n 's/^ERROR=//p' <<<"$out")"
+        if [ $rc -ne 0 ] || [ -n "$err" ]; then echo "Couldn't: ${err:-something went wrong}" >&2; exit 1; fi
+        if [ "$2" = on ]; then
+          echo "Done. In a game's settings, set Moonlight build to Haptics test."
+          echo "Your PC needs Vibepollo 2.24.34 or newer with its \"DualSense USB audio and haptics\" component."
+        else
+          echo "Done. Every game uses the standard Moonlight again."
+        fi
+        ;;
+      status)
+        out="$(sudo -n "$PRIV" haptics status)"
+        v="$(sed -n 's/^INSTALLED=//p' <<<"$out")"
+        if [ -n "$v" ]; then echo "DualSense haptics support: on ($v)"; else echo "DualSense haptics support: off. Add it with: lantern haptics on"; fi
+        ;;
+      *) echo "usage: lantern haptics [on|off|status]" >&2; exit 2 ;;
+    esac
+    ;;
   uninstall) exec sudo /opt/lantern/uninstall.sh ;;
-  *) echo "usage: lantern [start|logs|restart|update|version|channel [stable|main|<branch>]|uninstall]" ;;
+  *) echo "usage: lantern [start|logs|restart|update|version|channel [stable|main|<branch>]|haptics [on|off]|uninstall]" ;;
 esac

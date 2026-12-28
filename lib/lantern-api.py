@@ -2093,6 +2093,8 @@ class Handler(BaseHTTPRequestHandler):
                 if binary != MOONLIGHT:
                     log(f"launch {b['app']}: Moonlight build {binary}")
                 argv = [binary, "stream", *stream_flags(settings), b["address"], b["app"]]
+                if binary != MOONLIGHT:
+                    argv = ["env", *lantern_fork.ENV, *argv]
                 if settings["audio"] == "7.1-surround":
                     # SDL labels 7.1's side speakers "front left/right of center" on
                     # its PulseAudio output (they'd play in front); its PipeWire

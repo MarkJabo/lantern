@@ -350,8 +350,24 @@ case "${1:-}" in
     esac
     moonlight_pkg "${2:-}" "${3:-}"
     ;;
+  haptics)
+    # DualSense wave haptics: on|off|status (see lantern-haptics).
+    case "${2:-}" in
+      on | off)
+        take_apt_lock 600 || { echo "ERROR=a Lantern or Moonlight update is running"; exit 1; }
+        case "$(moonlight_user_mode)" in stream | moonlight) echo "ERROR=a game is running"; exit 1 ;; esac
+        /usr/local/lib/lantern/lantern-haptics "$2" || exit 1
+        # WirePlumber reads its rules at start: restart the user's copy so the
+        # DualSense's USB sound card is left alone (or used again) right away.
+        user="$(sed -n 's/^User=//p' /etc/systemd/system/lantern-api.service | head -n1)"
+        [ -n "$user" ] && systemctl --user -M "$user@" try-restart wireplumber >/dev/null 2>&1 || true
+        ;;
+      status) /usr/local/lib/lantern/lantern-haptics status ;;
+      *) echo "usage: lantern-priv haptics on|off|status" >&2; exit 2 ;;
+    esac
+    ;;
   *)
-    echo "usage: lantern-priv desktop|launcher|shell|reboot|poweroff|update|channel|moonlight|hid-reprobe|wifi|bt-onboard|bt-active|bt-unblock" >&2
+    echo "usage: lantern-priv desktop|launcher|shell|reboot|poweroff|update|channel|moonlight|haptics|hid-reprobe|wifi|bt-onboard|bt-active|bt-unblock" >&2
     exit 2
     ;;
 esac

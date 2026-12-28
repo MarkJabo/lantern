@@ -1,0 +1,102 @@
+#!/bin/bash
+# DualSense wave haptics: adds or removes the haptics build of Moonlight
+# (Nonary's moonlight-qt with Lantern's patch, see its SOURCE.md). Run as root,
+# by the installer and by `lantern haptics on|off|status` through lantern-priv.
+#
+#   lantern-haptics on [PIN]    install or upgrade to the build PIN describes
+#                               (default: /opt/lantern/lib/haptics-build.json)
+#   lantern-haptics off         remove it; per-game choices fall back to Standard
+#   lantern-haptics status      INSTALLED=<version or empty> and AVAILABLE=<pinned version>
+#
+# It takes no apt lock itself: lantern-priv does, and updates already hold it.
+set -Eeuo pipefail
+DIR="${LANTERN_HAPTICS_DIR:-/opt/moonlight-haptics}"
+WP_DIR="${LANTERN_WP_DIR:-/etc/wireplumber/wireplumber.conf.d}"
+WP_RULE="$WP_DIR/51-lantern-dualsense-audio-off.conf"
+PIN_DEFAULT=/opt/lantern/lib/haptics-build.json
+APT_GET="${LANTERN_APT_GET:-apt-get}"
+tmp=""
+trap '[ -n "$tmp" ] && rm -rf "$tmp"' EXIT
+
+fail() { echo "ERROR=$*"; exit 1; }
+
+installed() { cat "$DIR/VERSION" 2>/dev/null || true; }
+
+pin_field() {
+  python3 -I -c 'import json, sys
+v = json.load(open(sys.argv[1]))[sys.argv[2]]
+print(" ".join(v) if isinstance(v, list) else v)' "$1" "$2"
+}
+
+wireplumber_rule() {
+  # PipeWire would take the DualSense's USB sound card as an output (and
+  # sometimes the default one), while the haptics build needs it directly.
+  mkdir -p "$WP_DIR"
+  cat >"$WP_RULE.tmp" <<'EOF'
+# Lantern: leave the DualSense's USB sound card to Moonlight's haptics build.
+monitor.alsa.rules = [
+  {
+    matches = [ { device.name = "~alsa_card.usb-Sony_Interactive_Entertainment_DualSense*" } ]
+    actions = { update-props = { device.disabled = true } }
+  }
+]
+EOF
+  mv -f "$WP_RULE.tmp" "$WP_RULE"
+}
+
+turn_on() {
+  local pin="${1:-$PIN_DEFAULT}" ver url sum pkgs codename
+  [ -f "$pin" ] || fail "no haptics build is listed ($pin)"
+  ver="$(pin_field "$pin" version)"; url="$(pin_field "$pin" url)"
+  sum="$(pin_field "$pin" sha256)"; pkgs="$(pin_field "$pin" packages)"
+  codename="$(pin_field "$pin" codename)"
+  [[ "$ver" =~ ^[0-9A-Za-z.+~-]+$ && "$sum" =~ ^[0-9a-f]{64}$ ]] || fail "the haptics build listing is damaged"
+  if [ -z "${LANTERN_SKIP_OS_CHECK:-}" ]; then
+    [ "$(dpkg --print-architecture 2>/dev/null)" = arm64 ] || fail "the haptics build is for 64-bit Raspberry Pi OS (arm64)"
+    # shellcheck disable=SC1091
+    [ "$(. /etc/os-release && echo "${VERSION_CODENAME:-}")" = "$codename" ] \
+      || fail "the haptics build needs Raspberry Pi OS $codename"
+  fi
+
+  # shellcheck disable=SC2086
+  DEBIAN_FRONTEND=noninteractive "$APT_GET" install -y -q --no-install-recommends \
+    -o DPkg::Lock::Timeout=600 $pkgs >/dev/null || fail "apt couldn't install the libraries it needs"
+
+  if [ "$(installed)" != "$ver" ] || [ ! -x "$DIR/bin/moonlight" ]; then
+    tmp="$(mktemp -d)"
+    curl -fsSL --max-time 300 -o "$tmp/build.tar.gz" "$url" || fail "couldn't download the haptics build"
+    echo "$sum  $tmp/build.tar.gz" | sha256sum -c --quiet - >/dev/null 2>&1 \
+      || fail "the downloaded haptics build didn't match its checksum"
+    mkdir "$tmp/x"
+    tar -xzf "$tmp/build.tar.gz" -C "$tmp/x" --no-same-owner
+    [ -x "$tmp/x/moonlight-haptics/bin/moonlight" ] || fail "the haptics build is missing Moonlight"
+    [ "$(cat "$tmp/x/moonlight-haptics/VERSION")" = "$ver" ] || fail "the haptics build has the wrong version"
+    chown -R root:root "$tmp/x/moonlight-haptics" 2>/dev/null || true
+    chmod -R go-w "$tmp/x/moonlight-haptics"
+    # Swap in whole, so a game never starts from a half-copied build.
+    mkdir -p "$(dirname "$DIR")"
+    rm -rf "$DIR.new" "$DIR.old"
+    mv "$tmp/x/moonlight-haptics" "$DIR.new"
+    [ -e "$DIR" ] && mv "$DIR" "$DIR.old"
+    mv "$DIR.new" "$DIR"
+    rm -rf "$DIR.old"
+  fi
+  wireplumber_rule
+  echo "INSTALLED=$ver"
+}
+
+turn_off() {
+  rm -rf "$DIR" "$DIR.new" "$DIR.old"
+  rm -f "$WP_RULE"
+  echo "INSTALLED="
+}
+
+case "${1:-}" in
+  on) turn_on "${2:-}" ;;
+  off) turn_off ;;
+  status)
+    echo "INSTALLED=$(installed)"
+    echo "AVAILABLE=$( [ -f "${2:-$PIN_DEFAULT}" ] && pin_field "${2:-$PIN_DEFAULT}" version || true)"
+    ;;
+  *) echo "usage: lantern-haptics on [PIN]|off|status" >&2; exit 2 ;;
+esac

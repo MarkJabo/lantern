@@ -6,6 +6,8 @@
 #   ./install.sh --no-xpadneo    skip the improved Xbox controller driver
 #   ./install.sh --no-autostart  install, but don't boot into Lantern
 #   ./install.sh --no-reboot     don't restart at the end
+#   ./install.sh --haptics       add DualSense wave haptics without asking
+#   ./install.sh --no-haptics    don't add them, and don't ask
 #   ./install.sh --update        quick update of an existing install: files,
 #                                services and config only (plus any newly
 #                                required packages), then restart Lantern
@@ -15,15 +17,17 @@
 # finished steps are skipped or redone harmlessly.
 set -Eeuo pipefail
 
-TAILSCALE=1; XPADNEO=1; AUTOSTART=1; REBOOT=1; MODE=full
+TAILSCALE=1; XPADNEO=1; AUTOSTART=1; REBOOT=1; MODE=full; HAPTICS=ask
 for a in "$@"; do
   case "$a" in
     --no-tailscale) TAILSCALE=0 ;;
     --no-xpadneo) XPADNEO=0 ;;
     --no-autostart) AUTOSTART=0 ;;
     --no-reboot) REBOOT=0 ;;
+    --haptics) HAPTICS=1 ;;
+    --no-haptics) HAPTICS=0 ;;
     --update) MODE=update ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
     *) echo "Unknown option: $a (see ./install.sh --help)"; exit 2 ;;
   esac
 done
@@ -148,6 +152,28 @@ if [ "$MODE" = full ]; then
   echo "   lantern"
   echo "${off}${dim}   Moonlight game streaming for your TV${off}"
   echo
+fi
+
+# DualSense wave haptics (optional): a second, patched Moonlight for the games
+# you choose. Built for Raspberry Pi OS trixie only. Asked first, with the
+# answer defaulting to no, so the rest of the install runs unattended.
+if [ "$MODE" = full ]; then
+  # shellcheck source=/dev/null
+  if [ "$(. /etc/os-release && echo "${VERSION_CODENAME:-}")" != trixie ]; then
+    [ "$HAPTICS" = 1 ] && echo "  DualSense haptics need Raspberry Pi OS trixie (Debian 13); skipping them."
+    HAPTICS=0
+  elif [ "$HAPTICS" = ask ]; then
+    HAPTICS=0
+    if [ -t 0 ]; then
+      echo "  Add DualSense wave haptics? Games you choose can play a PS5 controller's"
+      echo "  haptics and speaker. Needs Vibepollo on the PC; you can add it later with"
+      printf '  "lantern haptics on". Add them now? [y/N] '
+      read -r ans || ans=""
+      case "$ans" in [Yy]*) HAPTICS=1 ;; esac
+      echo
+    fi
+  fi
+  STEP_TOTAL=$((STEP_TOTAL + HAPTICS))
 fi
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -375,6 +401,7 @@ install_lantern() {
   as_root chmod 755 "$DEST/lib/lantern-session" "$DEST/lib/lantern-api.py" "$DEST/lib/lantern-splash.py" "$DEST/uninstall.sh"
   as_root install -o root -g root -m 755 "$SRC/lib/lantern-priv" /usr/local/lib/lantern/lantern-priv
   as_root install -o root -g root -m 755 "$SRC/lib/lantern" /usr/local/bin/lantern
+  as_root install -o root -g root -m 755 "$SRC/lib/lantern-haptics" /usr/local/lib/lantern/lantern-haptics
 
   # Remember exactly which commit is installed, for the Update screen.
   COMMIT="${LANTERN_COMMIT:-}"
@@ -430,6 +457,15 @@ install_lantern() {
   as_root udevadm control --reload-rules || true
   if [ -e /dev/uinput ]; then as_root chgrp input /dev/uinput && as_root chmod 660 /dev/uinput; fi
 
+  # A DualSense connected over Bluetooth and then plugged in by USB: the
+  # kernel refuses the USB copy while the controller moves its input to the
+  # cable, so it does nothing until replugged. This hands it over to USB.
+  as_root install -o root -g root -m 755 "$SRC/lib/lantern-ds-usb-handoff" /usr/local/lib/lantern/lantern-ds-usb-handoff
+  echo '# Lantern: when a DualSense connected over Bluetooth is plugged in by USB, move it to USB.
+ACTION=="add", SUBSYSTEM=="hid", KERNEL=="0003:054C:0CE6.*|0003:054C:0DF2.*", RUN+="/usr/bin/systemd-run --no-block --collect --quiet /usr/local/lib/lantern/lantern-ds-usb-handoff %k"' \
+    | as_root tee /etc/udev/rules.d/71-lantern-dualsense-handoff.rules >/dev/null
+  as_root udevadm control --reload-rules || true
+
   # Logs that survive a reboot. Raspberry Pi OS keeps the journal in memory
   # only (/usr/lib/systemd/journald.conf.d/40-rpi-volatile-storage.conf); a
   # later-named drop-in in /etc wins.
@@ -455,6 +491,26 @@ install_lantern() {
   if [ -f "$cmdline" ] && ! grep -q consoleblank "$cmdline"; then
     as_root sed -i '1 s/$/ consoleblank=0/' "$cmdline"
   fi
+}
+
+# ------------------------------------------------------------------ haptics
+install_haptics() {
+  # Optional: a failure is reported at the end, never stops the install.
+  if as_root /usr/local/lib/lantern/lantern-haptics on "$SRC/lib/haptics-build.json"; then
+    INSTALLED+=("DualSense wave haptics (Moonlight build $(cat /opt/moonlight-haptics/VERSION 2>/dev/null))")
+    HAPTICS_NOTE=1
+  else
+    SKIPPED+=("DualSense haptics: couldn't add them (see the log). Try again later with: lantern haptics on")
+  fi
+}
+
+update_haptics() {
+  local want
+  want="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$SRC/lib/haptics-build.json" 2>/dev/null || true)"
+  [ -n "$want" ] && [ "$(cat /opt/moonlight-haptics/VERSION)" != "$want" ] || return 0
+  echo "Updating the haptics build of Moonlight to $want" >&3
+  as_root /usr/local/lib/lantern/lantern-haptics on "$SRC/lib/haptics-build.json" >>"$LOG" 2>&1 \
+    || echo "  The haptics build couldn't be updated; the previous one stays. Try: lantern haptics on" >&3
 }
 
 setup_boot() {
@@ -487,12 +543,15 @@ if [ "$MODE" = full ]; then
   if [ "$TAILSCALE" = 1 ]; then run_step "Installing Tailscale" install_tailscale; fi
   run_step "Installing Lantern" install_lantern
   INSTALLED+=("Lantern $(cat "$SRC/VERSION")${COMMIT:+ (${COMMIT:0:7})}")
+  if [ "$HAPTICS" = 1 ]; then run_step "Adding DualSense haptics" install_haptics; fi
   DESKTOP_NOTE=0
   run_step "Setting Lantern to start when the Pi turns on" setup_boot
 else
   run_step "Checking packages" install_missing_packages
   run_step "Setting up Bluetooth for controllers" setup_bluetooth
   run_step "Installing Lantern files" install_lantern
+  # Installs with haptics move to the build this version lists.
+  if [ -f /opt/moonlight-haptics/VERSION ]; then update_haptics; fi
   echo "Restarting Lantern" >&3
   as_root systemctl restart lantern-api
   # Only bring the launcher back if it was showing (not if you're on the
@@ -521,6 +580,7 @@ fi
 echo
 echo "  Next, on your gaming PC: install Sunshine (https://app.lizardbyte.dev/Sunshine)."
 [ "$TAILSCALE" = 1 ] && echo "  For remote play, install Tailscale on that PC too, with the same account."
+[ "${HAPTICS_NOTE:-0}" = 1 ] && echo "  For DualSense haptics, use Vibepollo 2.24.34 or newer on the PC, with its \"DualSense USB audio and haptics\" component."
 [ "${DESKTOP_NOTE:-0}" = 1 ] && echo "  Your desktop is still here: Power menu → Switch to desktop."
 echo "  Full log: $LOG"
 echo
